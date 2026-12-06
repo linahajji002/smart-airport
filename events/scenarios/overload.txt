@@ -1,0 +1,7 @@
+# Relative to 10:05; rate multiplier 2 halves all event offsets.
+RATE_MULTIPLIER=2
+# t_ms;type;flight;value
+0;DELAY;TU701;25
+60000;GATE_FAILURE;TU701;G12
+120000;QUEUE_SPIKE;TU701;150
+180000;AI_RESULT;TU701;0.87

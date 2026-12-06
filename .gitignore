@@ -1,0 +1,4 @@
+core/build/
+results/*.csv
+__pycache__/
+*.py[cod]
