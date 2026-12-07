@@ -1,0 +1,21 @@
+# Rush hour: TU701, TU702, TU703 at the same time and a growing security queue.
+# Expected with the default thresholds (delay >= 10 min, queue >= 100 people):
+#   TU702 delays (5, 8 min) stay below threshold and are not raised;
+#   queue 60 and 90 are below threshold, 110 raises, 125 is suppressed
+#   (+15 < +25), 140 raises again (escalation), 70 re-arms, 115 raises.
+# t_ms;type;flight;value
+0;QUEUE_SPIKE;TU701;60
+2000;DELAY;TU702;5
+4000;QUEUE_SPIKE;TU701;90
+6000;DELAY;TU703;15
+8000;QUEUE_SPIKE;TU701;110
+10000;DELAY;TU701;20
+12000;QUEUE_SPIKE;TU701;125
+14000;GATE_FAILURE;TU701;G12
+16000;QUEUE_SPIKE;TU701;140
+18000;DELAY;TU702;8
+20000;DELAY;TU701;25
+22000;QUEUE_SPIKE;TU703;105
+24000;QUEUE_SPIKE;TU701;70
+26000;QUEUE_SPIKE;TU701;115
+28000;AI_RESULT;TU701;0.87

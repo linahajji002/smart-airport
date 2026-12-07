@@ -1,0 +1,7 @@
+# Gate failures: TU701 is delayed, then the three gates fail one after the other.
+# Each GATE_FAILURE is a pushed alarm (sent at once, no monitor in between).
+# t_ms;type;flight;value
+0;DELAY;TU701;20
+3000;GATE_FAILURE;TU701;G12
+6000;GATE_FAILURE;TU702;G15
+9000;GATE_FAILURE;TU703;G18
