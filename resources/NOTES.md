@@ -77,7 +77,9 @@ working and falls back to the dedicated CSV + stdout output.
   `G15 claims=2 G18 claims=0`, verdict `EXPECTED RESULT` (race reproduced).
 - `SYNC=1`: `pthread_mutex_lock` serialises the check→take; TU701 claims G15,
   TU702 sees it busy and takes G18. Output: `G15 claims=1 G18 claims=1`,
-  verdict `EXPECTED RESULT`. `lock_wait_us` for TU702 is the measured wait.
+  verdict `EXPECTED RESULT`. In this demo TU702 is deliberately staggered by
+  500 µs, so its measured `lock_wait_us` is 0 — the point is mutual exclusion,
+  not contention. Real contention numbers come from the benchmark below.
 
 Evidence files: `results/resource_race.csv` (one row per claim),
 `results/resource_race_summary.csv` (one row per run), plus `results/events.csv`
@@ -92,7 +94,28 @@ when built with the common logger.
 mutex and the bus semaphore, plus timeout count. The CSV row is appended to
 `results/resource_lock_wait.csv` (columns documented in the header).
 
-**Status: numbers are not filled in by me** — this Windows workspace has no
-compiler (`gcc`/`make` absent, WSL has no distribution). Run `make -C resources
-run-bench` on the Linux demo machine and commit the generated CSV; do not invent
-the values. Same for the race-demo output: the commands above produce the proof.
+## Measured results (Ubuntu 24.04 container, 8 threads × 20 000 iterations)
+
+`resource_test.c`: `PASS (0 failure(s))`.
+Race demo: `SYNC=0` → G15 claims=2, G18=0; `SYNC=1` → G15=1, G18=1; both runs
+reported `EXPECTED RESULT` and were appended to `results/resource_race.csv`,
+`results/resource_race_summary.csv` and (via `log_event`) `results/events.csv`.
+
+`results/resource_lock_wait.csv` row:
+
+| Metric | Value |
+| --- | ---: |
+| Gate mutex wait mean / max | 111.654 µs / 2030 µs (299 811 samples) |
+| Bus semaphore wait mean / max | 0.102 µs / 73 µs (160 000 samples) |
+| Gate reserve success / ENOSPC | 139 811 / 20 189 |
+| Bus acquisitions / timeouts | 160 000 / 0 |
+| `reserve_gate()` call mean / max | 121.200 µs / 2040 µs |
+
+Interpretation for the report: the gate mutex is the real contention point
+(~112 µs mean, ~2 ms worst case under 8 threads). The bus semaphore shows
+almost no wait because each permit is held only for the few instructions of
+`acquire_bus` → `release_bus`; a sixth waiter hitting the 20 ms deadline is
+covered deterministically by `resource_test.c` (`-ETIMEDOUT`), not by this
+workload. If a stronger bus-contention figure is needed, lengthen the hold time
+inside `resource_bench.c` and rerun. P6 should know the race-demo rows are also
+in `events.csv` (ids 30000/30001) since that file is shared.

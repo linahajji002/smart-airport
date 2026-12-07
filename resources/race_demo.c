@@ -40,8 +40,11 @@ static claim_t claims[2] = {
   {"TU702", "", "", 0, 0}
 };
 static volatile int primary_busy;
+#if SYNC
 static pthread_mutex_t claim_mutex = PTHREAD_MUTEX_INITIALIZER;
+#endif
 static pthread_barrier_t start_barrier;
+static long long demo_start_us;
 
 static long long monotonic_us(void)
 {
@@ -95,8 +98,9 @@ static void emit(int index)
   if (log_event != NULL) (void)log_event(NODE_DECISION_C, &msg);
 
   printf("[+%lld.%03lld ms] %s -> %s (%s, lock wait %lld us)\n",
-         now / 1000LL, now % 1000LL, claims[index].flight,
-         claims[index].gate, claims[index].outcome, claims[index].lock_wait_us);
+         (now - demo_start_us) / 1000LL, (now - demo_start_us) % 1000LL,
+         claims[index].flight, claims[index].gate,
+         claims[index].outcome, claims[index].lock_wait_us);
   snprintf(row, sizeof(row), "%lld,%d,%s,%s,%lld,%s\n",
            now, SYNC, claims[index].flight, claims[index].gate,
            claims[index].lock_wait_us, claims[index].outcome);
@@ -159,6 +163,7 @@ int main(void)
   char row[256];
   long long now;
 
+  demo_start_us = monotonic_us();
   ensure_results_dir();
   if (pthread_barrier_init(&start_barrier, NULL, 2) != 0) return 1;
   if (pthread_create(&threads[0], NULL, claim_gate, (void *)(intptr_t)0) != 0) return 1;
