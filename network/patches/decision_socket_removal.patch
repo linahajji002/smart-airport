@@ -1,0 +1,156 @@
+--- a/core/decision.c
++++ b/core/decision.c
+@@ -6,20 +6,12 @@
+ #include "../scheduler/scheduler.h"
+ #include "rt.h"
+ 
+-#include <arpa/inet.h>
+ #include <errno.h>
+ #include <pthread.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+-#include <sys/socket.h>
+-#include <sys/time.h>
+ #include <time.h>
+-#include <unistd.h>
+-
+-#ifndef PORT_AI
+-#define PORT_AI 5050
+-#endif
+ 
+ #define MAX_TIMELINE_STEPS 32
+ 
+@@ -138,103 +130,36 @@
+   record_timeline("AI request sent", "TU701", detail, timestamp_us);
+ }
+ 
+-static void sleep_retry_interval(void)
+-{
+-  struct timespec delay = {0, 50000000L};
+-  while (nanosleep(&delay, &delay) != 0 && errno == EINTR) {
+-  }
+-}
+-
+-static int connect_ai_server(void)
+-{
+-  struct sockaddr_in address;
+-  struct timeval timeout = {2, 0};
+-  int attempt;
+-  memset(&address, 0, sizeof(address));
+-  address.sin_family = AF_INET;
+-  address.sin_port = htons(PORT_AI);
+-  if (inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) != 1) return -1;
+-  for (attempt = 0; attempt < 20; attempt++) {
+-    int socket_fd = socket(AF_INET, SOCK_STREAM, 0);
+-    if (socket_fd >= 0) {
+-      if (connect(socket_fd, (struct sockaddr *)&address, sizeof(address)) == 0) {
+-        (void)setsockopt(socket_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+-        (void)setsockopt(socket_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+-        return socket_fd;
+-      }
+-      close(socket_fd);
+-    }
+-    if (attempt < 19) sleep_retry_interval();
+-  }
+-  return -1;
+-}
+-
+-static int send_socket_line(int socket_fd, const char *line, size_t length)
+-{
+-  size_t sent = 0;
+-  while (sent < length) {
+-    ssize_t count = send(socket_fd, line + sent, length - sent, MSG_NOSIGNAL);
+-    if (count < 0 && errno == EINTR) continue;
+-    if (count <= 0) return -1;
+-    sent += (size_t)count;
+-  }
+-  return 0;
+-}
+-
+-static int receive_socket_line(int socket_fd, char *line, size_t capacity)
+-{
+-  size_t used = 0;
+-  while (used + 1 < capacity) {
+-    char byte;
+-    ssize_t count = recv(socket_fd, &byte, 1, 0);
+-    if (count < 0 && errno == EINTR) continue;
+-    if (count <= 0) return -1;
+-    if (byte == '\n') break;
+-    line[used++] = byte;
+-  }
+-  if (used + 1 >= capacity || used == 0) return -1;
+-  line[used] = '\0';
+-  return 0;
+-}
+-
+ static void infer_connection_risk(const message_t *event, double *risk, double *inference_ms, char *source)
+ {
+-  char request[256];
+-  char response[512];
+-  int socket_fd = connect_ai_server();
+-  int request_length;
+-  int request_sent = 0;
++  message_t ai_request = *event;
++  message_t ai_result;
++  int status;
+   *risk = 0.87;
+   *inference_ms = 0.0;
+   snprintf(source, 16, "%s", "fallback");
+-  if (socket_fd < 0) {
+-    fprintf(stderr, "warning: AI server at 127.0.0.1:%d unavailable; using fixed risk 0.87\n", PORT_AI);
+-    timeline_request(source, now_us());
++  ai_request.timestamp_us = now_us();
++  status = send_msg(NODE_AI_B, &ai_request);
++  if (status != 0) {
++    fprintf(stderr, "warning: P5 AI request unavailable (%d); using fixed risk 0.87\n", status);
++    timeline_request(source, ai_request.timestamp_us);
+     return;
+   }
+-
+-  request_length = snprintf(request, sizeof(request),
+-      "{\"id\":%d,\"flight\":\"%s\",\"delay\":20,\"connections\":35,\"time_left\":35,\"gate_distance\":600,\"security_wait\":18}\n",
+-      event->id, event->flight);
+-  if (request_length > 0 && request_length < (int)sizeof(request) &&
+-      send_socket_line(socket_fd, request, (size_t)request_length) == 0) {
+-    request_sent = 1;
++  timeline_request("server", ai_request.timestamp_us);
++  status = recv_msg(NODE_DECISION_C, &ai_result);
++  if (status != 0 || ai_result.type != EV_AI_RESULT || ai_result.id != ai_request.id) {
++    fprintf(stderr, "warning: P5 AI result unavailable or mismatched (%d); using fixed risk 0.87\n", status);
++    return;
++  }
++  if (parse_number(ai_result.payload, "risk", 0, risk) == 0 &&
++      parse_number(ai_result.payload, "inference_ms", 0, inference_ms) == 0 &&
++      *risk >= 0.0 && *risk <= 1.0 && *inference_ms >= 0.0) {
+     snprintf(source, 16, "%s", "server");
+-    timeline_request(source, now_us());
+-    if (receive_socket_line(socket_fd, response, sizeof(response)) == 0 &&
+-        parse_number(response, "risk", 1, risk) == 0 &&
+-        parse_number(response, "inference_ms", 1, inference_ms) == 0 &&
+-        *risk >= 0.0 && *risk <= 1.0 && *inference_ms >= 0.0) {
+-      close(socket_fd);
+-      return;
+-    }
+-  }
+-  close(socket_fd);
+-  if (!request_sent) timeline_request(source, now_us());
+-  snprintf(source, 16, "%s", "fallback");
++    return;
++  }
+   *risk = 0.87;
+   *inference_ms = 0.0;
+-  fprintf(stderr, "warning: AI response unavailable or invalid; using fixed risk 0.87\n");
++  fprintf(stderr, "warning: invalid P5 AI response; using fixed risk 0.87\n");
+ }
+ 
+ void decision_ai_prediction_task(void)
+@@ -250,7 +175,7 @@
+   pthread_mutex_unlock(&state_mutex);
+ 
+   infer_connection_risk(&delay_event, &risk, &inference_ms, source);
+-  ai_result.id = delay_event.id + 10000;
++  ai_result.id = delay_event.id;
+   ai_result.type = EV_AI_RESULT;
+   snprintf(ai_result.origin, sizeof(ai_result.origin), "%s", "AI");
+   snprintf(ai_result.flight, sizeof(ai_result.flight), "%s", delay_event.flight);

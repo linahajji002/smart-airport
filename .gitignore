@@ -2,4 +2,30 @@ core/build/
 results/*.csv
 __pycache__/
 *.py[cod]
+
+# Native build products and generated binaries
+*.o
+*.a
+**/build/
+**/smart_airport
+
+# Local Python and test output
+*.pyc
+*.log
+*.tmp
+
+# Raw benchmark and integration run data
+/network/results/raw/
+/network/results/*
+!/network/results/highload/
+/network/results/highload/*
+!/network/results/highload/tcp_summary.csv
+!/network/results/highload/tcp_repeat_summary.csv
+!/network/results/highload/tcp_benchmark.png
+
+# Keep only the requested P5 summaries visible in root results/
+!/results/p5_latency_summary.csv
+!/results/p5_latency_repeat_summary.csv
+!/results/p5_latency.png
+!/results/p5_README.txt
 .venv/
