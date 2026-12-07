@@ -10,7 +10,7 @@ BUILD := build
 COMMON := ../common/util.c ../common/log.c
 SCHEDULER_SRC := $(if $(wildcard ../scheduler/sched.c),../scheduler/sched.c,../scheduler/sched_sim.c)
 
-.PHONY: all clean race-demo scheduler-sim run run-overload
+.PHONY: all clean race-demo scheduler-sim test-sched test-classic run run-overload
 
 all: $(BUILD)/smart_airport $(BUILD)/race_demo $(BUILD)/sched_sim
 
@@ -18,17 +18,25 @@ $(BUILD):
 	mkdir -p $(BUILD)
 
 $(BUILD)/smart_airport: main.c rt_tasks.c decision.c ../events/monitors.c ../events/injector.c ../resources/resources.c ../network/net.c ../scheduler/policies.c $(SCHEDULER_SRC) $(COMMON) | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $^ $(LDLIBS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $^ $(LDLIBS) -lm
 
 $(BUILD)/race_demo: ../resources/race_demo.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DSYNC=$(SYNC) -o $@ $< $(LDLIBS)
 
 $(BUILD)/sched_sim: ../scheduler/sched_sim.c ../scheduler/policies.c | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DSCHED_SIM_MAIN -o $@ $^
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DSCHED_SIM_MAIN -o $@ $^ -lm
 
 race-demo: $(BUILD)/race_demo
 
 scheduler-sim: $(BUILD)/sched_sim
+
+test-sched: $(BUILD)/sched_sim
+	$(BUILD)/sched_sim --self-check
+
+test-classic: $(BUILD)/sched_sim
+	@for policy in rm dm edf; do \
+		$(BUILD)/sched_sim --set classic --policy $$policy; \
+	done
 
 run: all
 	@set -eu; \

@@ -11,3 +11,8 @@
 `event_detection_<scenario>.csv` (P2) has one row per sensor reading processed by T1/T2: value, detection delay, action (raised, below_threshold, suppressed) and who detected it.
 `event_summary.csv` (P2) has one row per scenario replay: event rate, injector lateness, detection delay mean/max per monitor, merged readings.
 `event_rate_bench.csv` (P2) is the event-rate benchmark: rush_hour.txt at x1..x16 with real T1/T2 threads. Generate it with `make -C events run-bench`.
+`sched_<policy>.csv` contains per-job execution records for the standalone RM, DM, or EDF scheduler simulation.
+`overload_table.csv` contains the scaled-load RM/DM/EDF sweep; `overload_extra_<count>.csv` contains the default task set with zero through three extra 3 ms / 30 ms periodic tasks.
+`ai_vs_fixed.csv` contains the RM/EDF/AI flight-scenario response-time and deadline-miss comparison.
+
+Build the simulator with `make -C core scheduler-sim`; run its default-set check with `make -C core test-sched`. From the repository root, run `core/build/sched_sim --policy rm|dm|edf [--scale F]`, `--sweep`, or `--sweep-extra`.

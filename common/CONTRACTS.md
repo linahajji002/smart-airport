@@ -1,14 +1,18 @@
 # AI Smart Airport Contracts
 
+## Changelog
+
+- 1.1: added `task_t.risk` for AI priority mode (P4).
+
 ## Ownership
 
-P1 owns `ai/`; P2 owns `events/`; P3 owns `resources/`; P4 owns `scheduler/`; P5 owns `network/`; P6 alone owns `common/` and `core/`. Everyone may contribute to `results/README.md`. The interfaces in `common/common.h` and this file are frozen contract v1; changes require coordination through P6.
+P1 owns `ai/`; P2 owns `events/`; P3 owns `resources/`; P4 owns `scheduler/`; P5 owns `network/`; P6 alone owns `common/` and `core/`. Everyone may contribute to `results/README.md`. The interfaces in `common/common.h` and this file are contract v1.1; changes require coordination through P6.
 
 Team: P1=@[ ] P2=@[ ] P3=@[ ] P4=@[ ] P5=@[ ] P6=@[ ]. Repository: [ ]. Run mode: [one machine / several PCs]. OS: [ ].
 
 ## Shared C Contract
 
-`message_t` timestamps are monotonic microseconds. `task_t.C_us`, `T_us`, and `D_us` are microseconds; task owners set task metadata, and the scheduler fills `task_t.priority`. Node identifiers are `NODE_FLIGHTS_A`, `NODE_AI_B`, and `NODE_DECISION_C`; `NODE_PASSENGERS` is optional. Event types are the five values in `common.h`. Strings are fixed-size, NUL-terminated buffers; senders must not overrun them.
+`message_t` timestamps are monotonic microseconds. `task_t.C_us`, `T_us`, and `D_us` are microseconds; task owners set task metadata, and the scheduler fills `task_t.priority`. `task_t.risk` is the AI risk in [0,1] and defaults to 0. Node identifiers are `NODE_FLIGHTS_A`, `NODE_AI_B`, and `NODE_DECISION_C`; `NODE_PASSENGERS` is optional. Event types are the five values in `common.h`. Strings are fixed-size, NUL-terminated buffers; senders must not overrun them.
 
 ## Module API Rules
 
@@ -21,6 +25,10 @@ All C APIs return `0` on success and a negative errno-style value on failure, ex
 ## AI TCP Protocol
 
 P1's server listens on `PORT_AI=5050` by default, matching the Makefile and C client. Requests and responses are one JSON object per line, UTF-8 encoded. A request is `{"id":42,"flight":"TU701","delay":20,"connections":35,"time_left":35,"gate_distance":600,"security_wait":18}`. Input order is delay minutes, connection-person count, time-left minutes, gate distance metres, and security-wait minutes. A response is `{"id":42,"flight":"TU701","risk":0.87,"inference_ms":2.4,"ts":123456789}`; `ts` is the server's monotonic timestamp in microseconds. `inference_ms` is measured using `time.perf_counter()` around inference only. Risk is in [0,1]. Risk above 0.8 is urgent; AI priority is a function of risk and deadline, and may never authorize violating a hard deadline. The day-one dummy returns fixed risk 0.87 until the model is supplied.
+
+### Risk-to-priority rule
+
+For AI scheduling, critical tasks run before non-critical tasks; critical tasks use their real EDF deadlines. Non-critical tasks use `virtual_deadline = release + D * (1 - 0.5 * risk)`, clamped to at least `release + C`. Risk above 0.8 is urgent. Deadline misses are always judged against the real deadline, never the virtual deadline.
 
 ## Timing, Metrics, and Scheduling
 
@@ -38,7 +46,7 @@ Periodic jobs use `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)` and advance 
 | compute_path | Passenger path job | 10 (estimate) | 50 | 50 | Sporadic | Non-critical |
 | notify | Passenger notification | 1 (estimate) | — | — | Aperiodic | Non-critical |
 
-The six POSIX task threads are T1 through historical_AI. The decision scheduler receives find_gate, compute_path, and notify jobs; notify executes as a joined one-shot thread with no hard deadline. C values are initial estimates; `exec_us` in the metrics CSV is measured per job. The scheduler API accepts RM, DM, EDF, and AI policies. The day-one scheduler implementation is FIFO scaffolding; scheduling policy simulation and deadline/overload comparisons belong to P4. The study base set for decision jobs is (period, execution) = (20,5), (50,10), (100,20) ms.
+The six POSIX task threads are T1 through historical_AI. The decision scheduler receives find_gate, compute_path, and notify jobs; notify executes as a joined one-shot thread with no hard deadline. C values are initial estimates; `exec_us` in the metrics CSV is measured per job. The scheduler API accepts RM, DM, EDF, and AI policies. The study base set for decision jobs is (period, execution) = (20,5), (50,10), (100,20) ms.
 
 ## Scenario and Resource Reference
 
@@ -54,4 +62,4 @@ TU701 is planned for 10:20 at G12 with 240 passengers, including 35 connections,
 - A sporadic task's minimum inter-arrival time equals its D value. Triggers received while a job is pending or before that interval expires are rejected with `-EAGAIN` and logged; they are not queued or delayed.
 - The AI port is 5050 (`PORT_AI` in the Makefile and C client). If the server cannot be reached or returns an invalid response, P6 logs a warning and uses risk 0.87 with `source=fallback`; valid server replies use `source=server`.
 - Each run resets its selected task-metrics CSV; timeline rows append with the `timestamp_us,step,flight,detail` schema. Normal and overload runs use separate files.
-- The day-one P5 transport remains in-process. The Makefile links `scheduler/sched.c` when present; this checkout uses the FIFO API in `scheduler/sched_sim.c` because `sched.c` is not present. P4 owns the eventual scheduler implementation.
+- The day-one P5 transport remains in-process.
