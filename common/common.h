@@ -1,6 +1,10 @@
 #ifndef SMART_AIRPORT_COMMON_H
 #define SMART_AIRPORT_COMMON_H
 
+#include <stddef.h>
+
+#define CONTRACT_VERSION "1.1"
+
 typedef enum { EV_FLIGHT_DELAY, EV_GATE_FAILURE, EV_QUEUE_SPIKE, EV_AI_RESULT, EV_DECISION } event_type_t;
 
 typedef struct {
@@ -18,7 +22,17 @@ typedef struct {
   int priority;               /* scheduler priority; filled by the scheduler; read by the runtime */
   int critical;               /* 1 = critical, 0 = non-critical; set by the task owner; read by the scheduler */
   enum { PERIODIC, SPORADIC, APERIODIC } kind; /* task kind; set by the task owner; read by the scheduler */
+  double risk;                /* AI risk [0,1] for AI policy; default 0 */
 } task_t;
+
+typedef struct {
+  size_t jobs;
+  size_t misses;
+  double average_response_us;
+  long long max_response_us;
+} sched_stats_t;
+
+int sched_get_stats(sched_stats_t *stats);
 
 typedef enum {
   NODE_FLIGHTS_A = 0,         /* Flights node A; used as sender/receiver identifier */
