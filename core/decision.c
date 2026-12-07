@@ -8,6 +8,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +34,7 @@ typedef struct {
 static pthread_mutex_t state_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t state_condition = PTHREAD_COND_INITIALIZER;
 static pthread_mutex_t timeline_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t scheduler_policy_once = PTHREAD_ONCE_INIT;
 static message_t pending_delay;
 static message_t pending_ai_result;
 static message_t pending_gate_failure;
@@ -53,6 +55,12 @@ static size_t timeline_step_count;
 static long long first_event_us = -1;
 static long long final_decision_us = -1;
 static char timeline_path[512] = "results/timeline.csv";
+static int scheduler_policy_status;
+
+static void initialize_scheduler_policy(void)
+{
+  scheduler_policy_status = set_policy(EDF);
+}
 
 int process_event(const message_t *event, message_t *decision)
 {
@@ -353,13 +361,20 @@ void decision_task(void)
   ai_result = pending_ai_result;
   pthread_mutex_unlock(&state_mutex);
   if (parse_number(ai_result.payload, "risk", 0, &active_risk) != 0 ||
-      parse_number(ai_result.payload, "inference_ms", 0, &active_inference_ms) != 0) {
+      parse_number(ai_result.payload, "inference_ms", 0, &active_inference_ms) != 0 ||
+      !isfinite(active_risk) || active_risk < 0.0 || active_risk > 1.0) {
     active_risk = 0.87;
     active_inference_ms = 0.0;
   }
   parse_source(ai_result.payload, active_source, sizeof(active_source));
 
-  if (set_policy(AI) != 0) status = -EINVAL;
+  for (index = 0; index < sizeof(tasks) / sizeof(tasks[0]); index++) {
+    tasks[index].risk = active_risk;
+  }
+  if (pthread_once(&scheduler_policy_once, initialize_scheduler_policy) != 0 ||
+      scheduler_policy_status != 0) {
+    status = -EINVAL;
+  }
   for (index = 0; status == 0 && index < sizeof(tasks) / sizeof(tasks[0]); index++) {
     status = submit_task(&tasks[index]);
   }
@@ -394,15 +409,6 @@ void decision_critical_alert_task(void)
 
 void decision_historical_analysis_task(void)
 {
-  static int id = 5001;
-  message_t analysis = {0};
-  analysis.id = id++;
-  analysis.type = EV_AI_RESULT;
-  snprintf(analysis.origin, sizeof(analysis.origin), "%s", "AI");
-  snprintf(analysis.flight, sizeof(analysis.flight), "%s", "TU701");
-  analysis.timestamp_us = now_us();
-  snprintf(analysis.payload, sizeof(analysis.payload), "%s", "analysis=historical;status=stub");
-  (void)log_event(NODE_AI_B, &analysis);
 }
 
 static int wait_for_task(int *done, int *status)

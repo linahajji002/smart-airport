@@ -28,3 +28,4 @@ __pycache__/
 !/results/p5_latency_repeat_summary.csv
 !/results/p5_latency.png
 !/results/p5_README.txt
+.venv/
