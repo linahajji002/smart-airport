@@ -3,136 +3,652 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Smart Airport - Démo complète</title>
+  <meta name="color-scheme" content="dark light">
+  <title>Smart Airport | Live integration demo</title>
   <style>
-    body { font-family: Arial, sans-serif; max-width: 1100px; margin: 24px auto; padding: 0 16px; background: #f5f7fa; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
-    .card { background: white; border-radius: 8px; padding: 14px; margin: 12px 0; box-shadow: 0 1px 4px #ccd; }
-    label { display: block; margin: 10px 0; }
-    input, select { width: 100%; box-sizing: border-box; padding: 7px; }
-    button { margin: 6px 6px 0 0; padding: 9px 13px; cursor: pointer; }
-    .up { color: #087a32; font-weight: bold; } .down { color: #b00020; font-weight: bold; }
-    .muted { color: #555; font-size: .92em; }
-    #banner, #error { display: none; padding: 11px; margin: 12px 0; border-radius: 5px; }
-    #banner { background: #ffe0e0; color: #8b0015; font-weight: bold; }
-    #error { background: #fff0cc; color: #664400; }
-    #notice { padding: 9px; color: #333; }
-    pre { max-height: 340px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #111827; color: #eee; padding: 12px; }
-    .metric { font-family: monospace; }
+    :root {
+      color-scheme: dark;
+      --bg: #0a1020; --surface: #111a2d; --surface-2: #17233a; --line: #273650;
+      --text: #e8eef8; --muted: #9cacc4; --accent: #61d6c5; --blue: #70a7ff;
+      --green: #41d695; --amber: #f2b84b; --red: #ff6d7f; --shadow: 0 14px 36px #0004;
+      --presenter: 1;
+    }
+    :root.light {
+      color-scheme: light;
+      --bg: #edf2f8; --surface: #fff; --surface-2: #f3f6fb; --line: #d3deeb;
+      --text: #152238; --muted: #52647e; --accent: #087c72; --blue: #2764bc;
+      --green: #14834f; --amber: #a96800; --red: #c52945; --shadow: 0 10px 24px #24364d18;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: calc(15px * var(--presenter))/1.5 Inter, "Segoe UI", Arial, sans-serif; }
+    button, input, select { font: inherit; }
+    button, .button-link { border: 1px solid var(--line); border-radius: 9px; color: var(--text); background: var(--surface-2); padding: 9px 13px; cursor: pointer; text-decoration: none; }
+    button:hover, .button-link:hover { border-color: var(--accent); }
+    button:disabled { opacity: .48; cursor: not-allowed; }
+    input, select { border: 1px solid var(--line); border-radius: 8px; color: var(--text); background: var(--bg); padding: 8px 10px; width: 100%; }
+    a { color: var(--accent); }
+    .wrap { max-width: 1540px; margin: auto; padding: 22px clamp(14px, 3vw, 40px) 36px; }
+    header { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin-bottom: 16px; }
+    h1 { font-size: 1.8em; margin: 0; letter-spacing: -.035em; }
+    h2 { font-size: 1.12em; margin: 0 0 14px; }
+    h3 { font-size: 1em; margin: 0 0 10px; }
+    p { margin: 6px 0; }
+    .sub, .muted, small { color: var(--muted); }
+    .sub { max-width: 900px; }
+    .actions, .inline, .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .right-actions { justify-content: flex-end; }
+    .banner { border: 1px solid #bd4d6070; background: #5b1d2b88; color: #ffdbe1; border-radius: 10px; padding: 11px 14px; margin: 12px 0; font-weight: 700; }
+    .error { display: none; border: 1px solid #bb7443; background: #482d16; color: #ffe2bd; border-radius: 9px; padding: 10px; margin: 12px 0; }
+    .notice { color: var(--muted); min-height: 1.5em; margin: 8px 0 14px; }
+    .grid { display: grid; gap: 14px; }
+    .cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 17px; box-shadow: var(--shadow); min-width: 0; }
+    .card + .card { margin-top: 14px; }
+    .section { margin-top: 16px; }
+    .metric { font: 600 1.15em/1.35 ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; }
+    .big { font-size: 1.55em; }
+    .tag { display: inline-flex; gap: 7px; align-items: center; padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); font-size: .88em; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; background: var(--muted); }
+    .up .dot, .responding .dot { background: var(--green); }
+    .responding .dot { animation: pulse 1.2s ease-in-out infinite; }
+    .down .dot { background: var(--red); }
+    .finished .dot { background: var(--blue); }
+    @keyframes pulse { 50% { box-shadow: 0 0 0 7px #41d69522; opacity: .65; } }
+    .controls { display: grid; grid-template-columns: repeat(5, minmax(120px, 1fr)); gap: 11px; }
+    label { display: grid; gap: 5px; font-size: .9em; color: var(--muted); }
+    .controls .full { grid-column: 1 / -1; }
+    .primary { background: #087c72; border-color: #1ca899; color: white; font-weight: 700; }
+    .danger { border-color: #984456; }
+    .architecture { width: 100%; min-height: 220px; background: var(--surface-2); border-radius: 10px; }
+    .arch-core { fill: var(--surface); stroke: var(--blue); stroke-width: 2; }
+    .arch-ai { fill: var(--surface); stroke: var(--green); stroke-width: 2; }
+    .arch-inner { fill: var(--surface-2); stroke: var(--line); stroke-width: 1; }
+    .arch-text { fill: var(--text); font: 13px "Segoe UI", Arial, sans-serif; }
+    .arch-small { fill: var(--muted); font: 11px "Segoe UI", Arial, sans-serif; }
+    .p5-line { fill: none; stroke: var(--accent); stroke-width: 3; marker-end: url(#arrow-p5); }
+    .direct-line { fill: none; stroke: var(--amber); stroke-width: 3; stroke-dasharray: 8 6; marker-end: url(#arrow-direct); }
+    .flowing { stroke-dasharray: 8 6; animation: flow 1s linear infinite; }
+    @keyframes flow { to { stroke-dashoffset: -28; } }
+    .legend { display: flex; flex-wrap: wrap; gap: 14px; color: var(--muted); font-size: .85em; margin-top: 9px; }
+    .legend-line { display: inline-block; width: 26px; border-top: 3px solid var(--accent); vertical-align: middle; margin-right: 5px; }
+    .legend-line.direct { border-top-color: var(--amber); border-top-style: dashed; }
+    .lane-list { display: grid; gap: 8px; }
+    .lane { display: grid; grid-template-columns: 110px 1fr; gap: 10px; align-items: start; }
+    .lane-name { color: var(--muted); font-weight: 650; }
+    .event { background: var(--surface-2); border-left: 3px solid var(--blue); padding: 7px 10px; border-radius: 5px; margin-bottom: 5px; overflow-wrap: anywhere; }
+    .event[data-type="AI_RESULT"] { border-color: var(--green); }
+    .event[data-type="DECISION"] { border-color: var(--accent); }
+    .event[data-type="GATE_FAILURE"] { border-color: var(--red); }
+    .event[data-type="QUEUE_SPIKE"] { border-color: var(--amber); }
+    .event[data-type="LOG"] { border-left-color: var(--muted); font-family: ui-monospace, Consolas, monospace; font-size: .83em; }
+    .sensor { opacity: .72; border-style: dashed; }
+    .time-track { position: relative; height: 22px; margin: 3px 0 6px; border-bottom: 1px solid var(--line); background: repeating-linear-gradient(90deg, transparent 0, transparent calc(25% - 1px), var(--line) 25%); }
+    .time-marker { position: absolute; top: 0; bottom: 0; width: 3px; border-radius: 2px; background: var(--accent); }
+    .table-wrap { overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; min-width: 540px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-weight: 650; }
+    .progress { height: 11px; border-radius: 9px; background: var(--surface-2); overflow: hidden; min-width: 90px; }
+    .bar { height: 100%; background: var(--accent); border-radius: inherit; }
+    .bar.warn { background: var(--amber); } .bar.over { background: var(--red); }
+    .risk-row { display: grid; grid-template-columns: 70px 1fr 54px; gap: 10px; align-items: center; margin: 11px 0; }
+    .stack { display: flex; height: 16px; border-radius: 8px; overflow: hidden; background: var(--surface-2); }
+    .stack span { display: block; min-width: 2px; background: var(--blue); }
+    .stack span:nth-child(2) { background: var(--amber); } .stack span:nth-child(3) { background: var(--green); } .stack span:nth-child(4) { background: var(--accent); }
+    .benchmark svg { width: 100%; height: 210px; overflow: visible; }
+    .chart-label { fill: var(--muted); font: 11px "Segoe UI", Arial, sans-serif; }
+    .chart-grid { stroke: var(--line); stroke-width: 1; }
+    .chart-p50 { fill: none; stroke: var(--accent); stroke-width: 2.5; }
+    .chart-p95 { fill: none; stroke: var(--amber); stroke-width: 2.5; }
+    .chart-p99 { fill: none; stroke: var(--red); stroke-width: 2.5; }
+    .raw { max-height: 360px; overflow: auto; background: #070b13; color: #cad7e9; padding: 12px; border-radius: 8px; font: .82em/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .raw-line { padding: 1px 3px; } .raw-noisy { opacity: .45; }
+    .split { display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .footer { color: var(--muted); text-align: center; padding: 24px 10px 4px; font-size: .9em; }
+    .hidden { display: none !important; }
+    @media (max-width: 980px) { .cols-4 { grid-template-columns: repeat(2, 1fr); } .controls { grid-template-columns: repeat(3, 1fr); } }
+    @media (max-width: 680px) { header { display: block; } .right-actions { justify-content: flex-start; margin-top: 12px; } .cols-2, .cols-3, .cols-4 { grid-template-columns: 1fr; } .controls { grid-template-columns: repeat(2, 1fr); } .lane { grid-template-columns: 80px 1fr; } }
   </style>
 </head>
 <body>
-  <h1>Smart Airport — démonstration complète</h1>
-  <p>Cette interface lance le vrai exécutable du core. P2, P3, P4, P5 et P6 tournent dans le processus core; P1 tourne séparément.</p>
-  <div id="banner">AI down: decision without AI</div>
-  <div id="error"></div>
-  <div id="notice" class="muted"></div>
-  <section class="card">
-    <h2>Scénario professeur</h2>
-    <label>Vol <input id="flight" value="TU701" readonly></label>
-    <p class="muted">P6 cible actuellement TU701 en dur; le champ est fixé pour éviter d’afficher une décision pour un autre vol.</p>
-    <label>Retard capteur (minutes) <input id="delay" type="number" min="0" max="1440" value="25"></label>
-    <label>File sécurité (personnes) <input id="queue" type="number" min="0" max="100000" value="150"></label>
-    <label>Vitesse du scénario
-      <select id="rate">
-        <option value="1">x1 — temps réel (~120 s)</option>
-        <option value="2">x2 — overload</option>
-        <option value="100" selected>x100 — démonstration rapide</option>
-      </select>
-    </label>
-    <label>Transport P5
-      <select id="mode"><option value="tcp" selected>TCP loopback</option><option value="local">local</option></select>
-    </label>
-    <p class="muted">P3 initialise G12 indisponible dans le code des ressources; cette démo ne peut pas changer cet état sans modification P3.</p>
-    <button id="start" onclick="startScenario()">Start scenario</button>
-    <button onclick="action('/api/kill_ai')">Kill AI server</button>
-    <button onclick="action('/api/restart_ai')">Restart AI server</button>
-    <button onclick="action('/api/reset')">Reset</button>
+<main class="wrap">
+  <header>
+    <div>
+      <h1>Smart Airport <span class="muted">/ Live integration lab</span></h1>
+      <p class="sub">Vue de démonstration basée sur les journaux, les processus, les compteurs P5 et les connexions réellement observés.</p>
+    </div>
+    <div class="actions right-actions">
+      <button id="themeToggle" type="button">Thème clair</button>
+      <button id="presenterToggle" type="button">Presenter mode</button>
+      <span class="tag" id="runState"><i class="dot"></i><span>Idle</span></span>
+    </div>
+  </header>
+  <div id="error" class="error" role="alert"></div>
+  <div id="aiBanner" class="banner hidden">AI down: decision without AI</div>
+  <p id="notice" class="notice" aria-live="polite">Connexion au serveur de démo…</p>
+
+  <section class="grid cols-2">
+    <article class="card">
+      <div class="split"><h2>Architecture réellement exécutée</h2><span class="tag" id="modeTag">mode —</span></div>
+      <svg class="architecture" viewBox="0 0 900 255" role="img" aria-label="Architecture core et serveur AI">
+        <defs>
+          <marker id="arrow-p5" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#61d6c5"/></marker>
+          <marker id="arrow-direct" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#f2b84b"/></marker>
+        </defs>
+        <rect class="arch-core" x="20" y="24" rx="14" width="575" height="205"/>
+        <text class="arch-text" x="40" y="49">Processus core (un seul processus)</text>
+        <rect class="arch-inner" x="40" y="66" rx="8" width="154" height="49"/>
+        <text class="arch-text" x="54" y="86">A / Flights · P2</text><text class="arch-small" x="54" y="103">intégré; pas de listener A</text>
+        <rect class="arch-inner" x="224" y="66" rx="8" width="158" height="49"/>
+        <text class="arch-text" x="238" y="86">C / Decision · P6</text><text class="arch-small" x="238" y="103">décision / fallback</text>
+        <rect class="arch-inner" x="411" y="66" rx="8" width="160" height="49"/>
+        <text class="arch-text" x="425" y="86">P3 · ressources</text><text class="arch-small" x="425" y="103">portes / bus</text>
+        <rect class="arch-inner" x="95" y="148" rx="8" width="180" height="48"/>
+        <text class="arch-text" x="110" y="168">P4 · scheduler</text><text class="arch-small" x="110" y="185">EDF / tâches</text>
+        <rect class="arch-inner" x="319" y="148" rx="8" width="205" height="48"/>
+        <text class="arch-text" x="334" y="168">P5 · network layer</text><text class="arch-small" x="334" y="185">NET_MODE local / TCP</text>
+        <path id="p5Flow" class="p5-line" d="M194 90 C210 90 208 90 224 90"/>
+        <path class="p5-line" d="M304 115 C300 133 268 141 240 148"/>
+        <text class="arch-small" x="34" y="218">5060: aucun listener A séparé</text>
+        <text class="arch-small" x="349" y="218">5070: listener C en TCP</text>
+        <rect id="aiBox" class="arch-ai" x="684" y="79" rx="14" width="190" height="106"/>
+        <text class="arch-text" x="708" y="110">P1 · AI server</text>
+        <text class="arch-small" id="aiSvgState" x="708" y="133">DOWN · 5050</text>
+        <text class="arch-small" x="708" y="155">processus séparé</text>
+        <path id="aiFlow" class="direct-line" d="M382 90 C520 25 630 25 684 94"/>
+        <text class="arch-small" x="477" y="39">P6 socket direct (contourne P5)</text>
+      </svg>
+      <div class="legend"><span><i class="legend-line"></i>Messages transportés par P5</span><span><i class="legend-line direct"></i>Socket direct P6 → P1 (bypass)</span></div>
+      <p class="muted">A et C, P2–P6 sont dans le processus core. P1 est séparé. Le port 5060 n’est donc pas un listener Node A dans cette démo.</p>
+    </article>
+    <article class="card">
+      <h2>Contrôles du scénario professeur</h2>
+      <div class="controls">
+        <label>Vol (fixé par P6)<input id="flight" value="TU701" readonly></label>
+        <label>Retard capteur (min)<input id="delay" type="number" min="0" max="1440" value="25"></label>
+        <label>File sécurité (personnes)<input id="queue" type="number" min="0" max="100000" value="150"></label>
+        <label>Vitesse
+          <select id="rate"><option value="1">x1 temps réel</option><option value="2">x2 overload</option><option value="100" selected>x100 accéléré</option></select>
+        </label>
+        <label>Mode transport
+          <select id="mode"><option value="tcp" selected>TCP loopback</option><option value="local">local</option></select>
+        </label>
+        <label>État G12 (P3)<input value="indisponible (fixé par P3)" readonly></label>
+        <div class="actions full">
+          <button class="primary" id="start">Start scenario</button>
+          <button class="danger" id="killAi">Kill AI</button>
+          <button id="restartAi">Restart AI</button>
+          <button id="reset">Reset</button>
+          <button id="connections">Show connections</button>
+          <a class="button-link" href="/api/export?format=json">Export JSON</a>
+          <a class="button-link" href="/api/export?format=csv">Export CSV</a>
+        </div>
+      </div>
+      <p class="muted">x100 accélère le scénario, pas les mesures de latence. Le champ retard modifie le capteur P2; P6 conserve actuellement ses propres paramètres d’inférence.</p>
+      <pre id="connectionsOutput" class="raw hidden">Aucune capture. Utiliser « Show connections ».</pre>
+    </article>
   </section>
 
-  <section class="grid">
-    <article class="card"><h3>A — Flights / P2</h3><div id="node_a"></div><div class="muted">Injecteur et T1/T2 intégrés au core</div></article>
-    <article class="card"><h3>B — AI / P1</h3><div id="node_b"></div><div class="muted">TCP 5050</div></article>
-    <article class="card"><h3>C — Decision / P3-P6</h3><div id="node_c"></div><div class="muted" id="port_c"></div></article>
+  <section class="grid cols-4 section">
+    <article class="card"><h3>A · Flights / P2</h3><span class="tag" id="nodeA"><i class="dot"></i>DOWN</span><p class="muted">dans le processus core · 5060 sans listener séparé</p></article>
+    <article class="card"><h3>B · AI / P1</h3><span class="tag" id="nodeB"><i class="dot"></i>DOWN</span><p class="muted" id="aiDetails">port 5050 · pas encore interrogé</p></article>
+    <article class="card"><h3>C · Decision / P6</h3><span class="tag" id="nodeC"><i class="dot"></i>DOWN</span><p class="muted" id="portC">port 5070</p></article>
+    <article class="card"><h3>Exécution</h3><div class="metric big" id="elapsed">—</div><p class="muted" id="runMeta">Aucune exécution observée</p></article>
   </section>
-  <section class="grid">
-    <article class="card"><h3>P2 — événements</h3><div class="metric" id="p2">En attente</div></article>
-    <article class="card"><h3>P1/P6 — analyse AI</h3><div class="metric" id="ai_result">En attente</div></article>
-    <article class="card"><h3>P3 — ressource</h3><div class="metric" id="gate_result">En attente</div></article>
-    <article class="card"><h3>P4 — ordonnanceur</h3><div class="metric" id="scheduler">En attente</div></article>
-    <article class="card"><h3>P5 — transport</h3><div class="metric" id="p5_metrics">En attente</div></article>
-    <article class="card"><h3>Décision finale / latence</h3><div class="metric" id="decision">En attente</div></article>
+
+  <section class="grid cols-3 section">
+    <article class="card"><h2>AI · résultat réel</h2><div id="riskPanel" class="muted">Aucun résultat AI observé.</div><p class="muted" id="aiSource">source — · inference_ms —</p></article>
+    <article class="card"><h2>P3 · ressources</h2><div id="resources">Aucune allocation observée.</div></article>
+    <article class="card"><h2>P4 · ordonnanceur</h2><div class="metric" id="policy">Politique non mesurée</div><div class="table-wrap"><table><thead><tr><th>Tâche</th><th>C / T / D (µs)</th><th>Réponse</th><th>Missed</th></tr></thead><tbody id="jobs"><tr><td colspan="4">Aucun log P4 observé</td></tr></tbody></table></div><p class="muted">Les barres ci-dessous utilisent les budgets C du log; les horodatages de début/fin réels ne sont pas journalisés.</p><div id="gantt"></div></article>
   </section>
-  <section class="card"><h2>Journal temps réel</h2><pre id="timeline">En attente du scénario.</pre></section>
-  <script>
-    async function action(path, body) {
-      showError('');
-      try {
-        const response = await fetch(path, {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify(body || {})
-        });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
-      } catch (error) {
-        showError(error.message);
+
+  <section class="grid cols-2 section">
+    <article class="card"><h2>P5 · métriques du transport</h2><div class="grid cols-3">
+      <div><small>Messages acceptés</small><div class="metric" id="p5sent">not measured</div></div>
+      <div><small>Reçus</small><div class="metric" id="p5received">not measured</div></div>
+      <div><small>Drops</small><div class="metric" id="p5drops">not measured</div></div>
+      <div><small>Reconnexions</small><div class="metric" id="p5reconnects">not measured</div></div>
+      <div><small>One-way moyenne / max</small><div class="metric" id="p5latency">not measured</div></div>
+      <div><small>RTT / échecs send_msg</small><div class="metric" id="p5rtt">not measured</div></div>
+    </div><div class="split section"><small>Latence observée à la réception — valeur max</small><svg id="sparkline" viewBox="0 0 360 70" role="img" aria-label="Évolution des latences P5 observées"></svg></div>
+    <p class="muted">Les métriques P5 du core apparaissent à sa sortie. RTT applicatif non mesuré par le core.</p></article>
+    <article class="card benchmark"><h2>Benchmark P5 · TCP loopback</h2><p class="muted">Données de <code>network/results/highload/tcp_summary.csv</code>; 10 000 messages × 3 essais par charge. Ce n’est pas la latence du run en cours.</p>
+      <svg id="benchmark" viewBox="0 0 600 220" role="img" aria-label="Benchmark latence par charge"></svg>
+      <div class="legend"><span><i class="legend-line"></i>p50</span><span style="color:var(--amber)">━ p95</span><span style="color:var(--red)">━ p99</span></div>
+      <div id="saturation" class="muted">Seuil de saturation : non déduit automatiquement</div>
+    </article>
+  </section>
+
+  <section class="grid cols-2 section">
+    <article class="card"><div class="split"><h2>Chronologie · événements par nœud</h2><span class="muted" id="eventCount">0 observations</span></div>
+      <div class="split muted"><small>0 ms</small><small id="timelineEnd">temps max observé</small></div>
+      <div class="inline">
+        <select id="nodeFilter" aria-label="Filtrer par nœud"><option value="">Tous les nœuds</option><option>FLIGHTS_A</option><option>DECISION_C</option><option>CORE</option></select>
+        <select id="typeFilter" aria-label="Filtrer par type"><option value="">Tous les types</option><option>FLIGHT_DELAY</option><option>GATE_FAILURE</option><option>QUEUE_SPIKE</option><option>AI_RESULT</option><option>DECISION</option><option>LOG</option></select>
+        <input id="search" placeholder="Rechercher dans les payloads" aria-label="Rechercher">
+        <label class="inline"><input id="autoscroll" type="checkbox" checked style="width:auto">Auto-scroll</label>
+        <button id="pauseTimeline">Pause</button>
+      </div>
+      <div id="timeline" class="lane-list section"><p class="muted">En attente des événements du core.</p></div>
+    </article>
+    <article class="card"><h2>Délais de bout en bout</h2><p class="muted">Segments calculés depuis les timestamps réellement présents dans les logs. Segment absent = not measured.</p><div id="breakdown" class="muted">Not measured</div><p id="deadlineNote" class="muted">Échéance T3 AI : 200 ms; aucune comparaison sans durée mesurée.</p></article>
+  </section>
+
+  <section class="grid cols-2 section">
+    <article class="card"><div class="split"><h2>Journal brut</h2><div class="inline"><label class="inline"><input id="hideNoise" type="checkbox" checked style="width:auto">Masquer visuellement les logs « peer unavailable »</label><label class="inline"><input id="logAutoscroll" type="checkbox" checked style="width:auto">Auto-scroll</label><button id="pauseLogs">Pause</button></div></div>
+      <div class="inline"><select id="logSource"><option value="">Tous les processus</option><option value="core">Core</option><option value="ai">P1 AI</option></select><input id="logSearch" placeholder="Filtrer les lignes"></div>
+      <pre id="rawLogs" class="raw">En attente des journaux.</pre>
+    </article>
+    <article class="card"><h2>Historique des scénarios observés</h2><div class="table-wrap"><table><thead><tr><th>Mode / vitesse</th><th>Décision</th><th>E2E</th><th>Drops</th></tr></thead><tbody id="history"><tr><td colspan="4">Aucun run terminé durant cette session.</td></tr></tbody></table></div>
+      <div class="section"><h3>Flux et sémantique P2</h3><p class="muted">DELAY / QUEUE_SPIKE sont des lectures capteur; seuls les franchissements de seuil apparaissent comme événements forwarded. Les logs bruts conservent aussi les tentatives P5 échouées.</p></div>
+    </article>
+  </section>
+  <footer class="footer">Smart Airport · Démo d’observation · x100 accélère uniquement le temps du scénario; les latences mesurées restent réelles.</footer>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let pausedTimeline = false;
+  let pausedLogs = false;
+  let lastStatus = null;
+  let latencySamples = [];
+  let refreshBusy = false;
+
+  function showError(message) {
+    const box = $("error");
+    box.textContent = message || "";
+    box.style.display = message ? "block" : "none";
+  }
+  async function request(url, options = {}) {
+    const response = await fetch(url, options);
+    const type = response.headers.get("content-type") || "";
+    const value = type.includes("application/json") ? await response.json() : await response.text();
+    if (!response.ok) throw new Error(value.error || `HTTP ${response.status}`);
+    return value;
+  }
+  async function post(url, body = {}) {
+    showError("");
+    try {
+      const result = await request(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+      $("notice").textContent = result.ok ? "Commande envoyée." : "";
+    } catch (error) {
+      showError(`Commande impossible : ${error.message}`);
+    }
+  }
+  function setBadge(id, state) {
+    const el = $(id);
+    el.className = `tag ${state}`;
+    const labels = {up: "UP", responding: "RESPONDING", down: "DOWN", finished: "FINISHED"};
+    el.innerHTML = `<i class="dot"></i><span>${labels[state] || "DOWN"}</span>`;
+  }
+  function safeText(parent, tag, text, className) {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    if (className) el.className = className;
+    parent.appendChild(el);
+    return el;
+  }
+  function renderRisk(s) {
+    const panel = $("riskPanel");
+    panel.replaceChildren();
+    const risks = s.risk_by_flight || [];
+    if (!risks.length) {
+      safeText(panel, "p", "Aucun résultat AI observé.", "muted");
+    } else {
+      risks.forEach((item) => {
+        const row = document.createElement("div");
+        row.className = "risk-row";
+        safeText(row, "strong", item.flight);
+        const track = document.createElement("div");
+        track.className = "progress";
+        const bar = document.createElement("div");
+        bar.className = "bar";
+        bar.style.width = `${Math.max(0, Math.min(100, item.risk * 100))}%`;
+        track.appendChild(bar);
+        row.appendChild(track);
+        safeText(row, "span", Number(item.risk).toFixed(4));
+        panel.appendChild(row);
+      });
+    }
+    const ai = s.ai_response;
+    $("aiSource").textContent = ai
+      ? `source=${ai.source}; inference_ms=${ai.inference_ms === null ? "not measured" : ai.inference_ms}`
+      : `source=${s.risk_source || "not measured"} · inference_ms=not measured`;
+  }
+  function renderResources(s) {
+    const box = $("resources");
+    box.replaceChildren();
+    safeText(box, "p", `G12 : ${s.resources.g12}`);
+    if (s.resources.reservations.length) {
+      s.resources.reservations.forEach((item) => safeText(box, "p", `${item.flight} → ${item.gate}`));
+    } else {
+      safeText(box, "p", "Réservations : not measured");
+    }
+    safeText(box, "p", `Bus : ${s.resources.buses}`, "muted");
+  }
+  function renderJobs(s) {
+    const body = $("jobs");
+    body.replaceChildren();
+    if (!s.scheduler_jobs.length) {
+      const row = body.insertRow();
+      const cell = row.insertCell();
+      cell.colSpan = 4;
+      cell.textContent = "Aucun log P4 observé";
+      $("gantt").textContent = "Not measured";
+      return;
+    }
+    s.scheduler_jobs.forEach((job) => {
+      const row = body.insertRow();
+      [job.name, `${job.C_us} / ${job.T_us} / ${job.D_us}`, `${job.response_us} µs`, job.missed].forEach((value) => {
+        row.insertCell().textContent = value;
+      });
+    });
+    const gantt = $("gantt");
+    gantt.replaceChildren();
+    const max = Math.max(...s.scheduler_jobs.map((job) => job.C_us), 1);
+    s.scheduler_jobs.forEach((job) => {
+      const row = document.createElement("div");
+      row.className = "risk-row";
+      safeText(row, "span", job.name);
+      const track = document.createElement("div");
+      track.className = "progress";
+      const bar = document.createElement("div");
+      bar.className = "bar";
+      bar.style.width = `${Math.max(3, job.C_us / max * 100)}%`;
+      track.appendChild(bar);
+      row.appendChild(track);
+      safeText(row, "small", `C=${job.C_us}µs`);
+      gantt.appendChild(row);
+    });
+  }
+  function renderTimeline(s) {
+    const host = $("timeline");
+    if (pausedTimeline) return;
+    const nodeFilter = $("nodeFilter").value;
+    const typeFilter = $("typeFilter").value;
+    const search = $("search").value.toLowerCase();
+    const entries = (s.timeline || []).filter((item) =>
+      (!nodeFilter || item.node === nodeFilter) &&
+      (!typeFilter || item.type === typeFilter) &&
+      (!search || `${item.payload} ${item.flight} ${item.type}`.toLowerCase().includes(search)));
+    $("eventCount").textContent = `${entries.length} observations affichées / ${(s.timeline || []).length}`;
+    const maxTime = Math.max(1, ...entries.filter((item) => item.time_ms !== null).map((item) => item.time_ms));
+    $("timelineEnd").textContent = `${maxTime.toFixed(1)} ms max observé`;
+    host.replaceChildren();
+    if (!entries.length) {
+      safeText(host, "p", "Aucune observation correspondant aux filtres.", "muted");
+      return;
+    }
+    entries.forEach((item) => {
+      const lane = document.createElement("div");
+      lane.className = "lane";
+      safeText(lane, "div", item.node, "lane-name");
+      const event = document.createElement("div");
+      event.className = `event${item.stage === "sensor" ? " sensor" : ""}`;
+      event.dataset.type = item.type;
+      const time = item.time_ms === null ? "log" : `${Number(item.time_ms).toFixed(3)} ms`;
+      const kind = item.kind ? ` · ${item.kind}` : "";
+      event.title = item.payload;
+      event.textContent = `${time} · ${item.type}${item.flight ? ` · ${item.flight}` : ""}${kind} · ${item.payload}`;
+      if (item.time_ms !== null) {
+        const track = document.createElement("div");
+        track.className = "time-track";
+        const marker = document.createElement("span");
+        marker.className = "time-marker";
+        marker.style.left = `${Math.min(100, item.time_ms / maxTime * 100)}%`;
+        track.appendChild(marker);
+        lane.appendChild(track);
       }
+      lane.appendChild(event);
+      host.appendChild(lane);
+    });
+    if ($("autoscroll").checked) host.scrollTop = host.scrollHeight;
+  }
+  function renderBreakdown(s) {
+    const host = $("breakdown");
+    host.replaceChildren();
+    if (!s.breakdown.length) {
+      safeText(host, "p", "Not measured");
+      $("deadlineNote").textContent = "Échéance T3 AI : 200 ms; aucune comparaison sans durée mesurée.";
+      return;
     }
-    function showError(text) {
-      const el = document.getElementById('error');
-      el.textContent = text;
-      el.style.display = text ? 'block' : 'none';
+    const max = Math.max(200, ...s.breakdown.map((part) => part.ms));
+    s.breakdown.forEach((part) => {
+      const line = document.createElement("div");
+      line.className = "risk-row";
+      line.style.gridTemplateColumns = "170px 1fr 82px";
+      safeText(line, "small", part.label);
+      const track = document.createElement("div");
+      track.className = "progress";
+      const bar = document.createElement("div");
+      const ratio = part.ms / 200;
+      bar.className = `bar${ratio > 1 ? " over" : ratio > .75 ? " warn" : ""}`;
+      bar.style.width = `${Math.max(2, Math.min(100, part.ms / max * 100))}%`;
+      track.appendChild(bar);
+      line.appendChild(track);
+      safeText(line, "small", `${part.ms.toFixed(3)} ms`);
+      host.appendChild(line);
+    });
+    const e2e = s.end_to_end_ms;
+    $("deadlineNote").textContent = e2e === null
+      ? "Échéance T3 AI : 200 ms; durée totale event → décision not measured."
+      : `Event → décision = ${e2e.toFixed(3)} ms; repère T3 = 200 ms (ce repère n'est pas une garantie de deadline globale).`;
+  }
+  function renderHistory(s) {
+    const body = $("history");
+    body.replaceChildren();
+    if (!s.history.length) {
+      const row = body.insertRow();
+      const cell = row.insertCell();
+      cell.colSpan = 4;
+      cell.textContent = "Aucun run terminé durant cette session.";
+      return;
     }
-    function startScenario() {
-      document.getElementById('start').disabled = true;
-      action('/api/start', {
-        flight: 'TU701',
-        delay: document.getElementById('delay').value,
-        queue: document.getElementById('queue').value,
-        rate: document.getElementById('rate').value,
-        mode: document.getElementById('mode').value
-      }).finally(() => { document.getElementById('start').disabled = false; });
+    s.history.forEach((item) => {
+      const row = body.insertRow();
+      [
+        `${item.mode} / x${item.rate}`,
+        item.risk === null ? "not measured" : `risk ${item.risk} · ${item.gate || "gate not measured"}`,
+        item.end_to_end_ms === null ? "not measured" : `${item.end_to_end_ms} ms`,
+        item.drops === null ? "not measured" : item.drops,
+      ].forEach((value) => row.insertCell().textContent = value);
+    });
+  }
+  function renderSparkline(value) {
+    if (value === null || value === undefined) return;
+    latencySamples.push(value);
+    latencySamples = latencySamples.slice(-24);
+    const svg = $("sparkline");
+    svg.replaceChildren();
+    if (latencySamples.length < 2) return;
+    const max = Math.max(...latencySamples, 1);
+    const points = latencySamples.map((sample, index) =>
+      `${10 + index * 340 / (latencySamples.length - 1)},${60 - sample / max * 50}`).join(" ");
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+    line.setAttribute("points", points);
+    line.setAttribute("fill", "none");
+    line.setAttribute("stroke", "var(--accent)");
+    line.setAttribute("stroke-width", "3");
+    svg.appendChild(line);
+  }
+  function renderBenchmark(rows) {
+    const svg = $("benchmark");
+    svg.replaceChildren();
+    if (!rows || !rows.length) {
+      $("saturation").textContent = "Benchmark source file not available; chart not measured.";
+      return;
     }
-    function setNode(id, value) {
-      const node = document.getElementById(id);
-      node.className = value === 'up' ? 'up' : 'down';
-      node.textContent = value === 'up' ? 'UP' : 'DOWN';
+    const ns = "http://www.w3.org/2000/svg";
+    const loads = rows.map((row) => row.load);
+    const maxY = Math.max(...rows.map((row) => row.p99), 1);
+    const x = (load) => 62 + loads.indexOf(load) * (500 / Math.max(1, loads.length - 1));
+    const y = (value) => 190 - value / maxY * 160;
+    [0, .25, .5, .75, 1].forEach((fraction) => {
+      const yy = 190 - fraction * 160;
+      const grid = document.createElementNS(ns, "line");
+      grid.setAttribute("x1", "48"); grid.setAttribute("x2", "575");
+      grid.setAttribute("y1", yy); grid.setAttribute("y2", yy);
+      grid.setAttribute("class", "chart-grid"); svg.appendChild(grid);
+      const label = document.createElementNS(ns, "text");
+      label.setAttribute("x", "2"); label.setAttribute("y", yy + 4);
+      label.setAttribute("class", "chart-label");
+      label.textContent = `${Math.round(maxY * fraction)}µs`;
+      svg.appendChild(label);
+    });
+    [
+      ["p50", "chart-p50"], ["p95", "chart-p95"], ["p99", "chart-p99"],
+    ].forEach(([key, css]) => {
+      const path = document.createElementNS(ns, "polyline");
+      path.setAttribute("points", rows.map((row) => `${x(row.load)},${y(row[key])}`).join(" "));
+      path.setAttribute("class", css);
+      svg.appendChild(path);
+      rows.forEach((row) => {
+        const point = document.createElementNS(ns, "circle");
+        point.setAttribute("cx", x(row.load)); point.setAttribute("cy", y(row[key]));
+        point.setAttribute("r", "3"); point.setAttribute("fill", "currentColor");
+        point.setAttribute("aria-label", `${row.load} msg/s ${key} ${row[key]} µs`);
+        svg.appendChild(point);
+      });
+    });
+    rows.forEach((row) => {
+      const label = document.createElementNS(ns, "text");
+      label.setAttribute("x", x(row.load) - 12); label.setAttribute("y", "210");
+      label.setAttribute("class", "chart-label");
+      label.textContent = row.load === 0 ? "max" : `${row.load / 1000}k`;
+      svg.appendChild(label);
+    });
+    const saturated = rows.find((row) => row.drops > 0);
+    $("saturation").textContent = saturated
+      ? `Première charge du fichier avec drops observés : ${saturated.load === 0 ? "unthrottled" : `${saturated.load} msg/s`} (${saturated.drops} drops cumulés sur 3 essais).`
+      : "Aucun drop observé dans les charges récapitulées; saturation non déterminée.";
+  }
+  function renderStatus(s) {
+    lastStatus = s;
+    $("runState").className = `tag ${s.run_state === "running" ? "responding" : s.run_state === "finished" ? "finished" : ""}`;
+    $("runState").lastElementChild.textContent = s.run_state.toUpperCase();
+    $("modeTag").textContent = `mode ${s.mode}`;
+    setBadge("nodeA", s.node_a);
+    setBadge("nodeB", s.ai);
+    setBadge("nodeC", s.node_c);
+    $("aiSvgState").textContent = `${s.ai.toUpperCase()} · 5050`;
+    $("aiBox").style.stroke = s.ai === "down" ? "var(--red)" : s.ai === "responding" ? "var(--green)" : "var(--line)";
+    $("p5Flow").classList.toggle("flowing", s.running);
+    $("aiFlow").classList.toggle("flowing", s.ai === "responding");
+    $("portC").textContent = s.mode === "tcp" ? "TCP listener C · 5070" : "Transport local en mémoire";
+    $("aiDetails").textContent = `processus ${s.ai_alive ? "vivant" : "arrêté"} · port 5050 ${s.ai_port_open ? "accepting" : "refused"}`;
+    $("aiBanner").classList.toggle("hidden", s.ai !== "down");
+    $("notice").textContent = s.message || "";
+    $("elapsed").textContent = s.elapsed_ms === null
+      ? (s.running && s.started_at ? `${((Date.now() / 1000 - s.started_at)).toFixed(1)} s` : "—")
+      : `${(s.elapsed_ms / 1000).toFixed(2)} s`;
+    $("runMeta").textContent = `${s.scenario} · ${s.mode} · x${s.rate} · lectures P2=${s.event_count}`;
+    $("start").disabled = s.running;
+    $("killAi").disabled = !s.ai_alive;
+    $("restartAi").disabled = s.ai_alive;
+    $("reset").disabled = !s.running && !s.ai_alive && s.run_state === "idle";
+    $("p5sent").textContent = s.p5_queued === null ? "not measured" : s.p5_queued;
+    $("p5received").textContent = s.p5_received === null ? "not measured" : s.p5_received;
+    $("p5drops").textContent = s.p5_drops === null ? "not measured" : s.p5_drops;
+    $("p5reconnects").textContent = s.p5_reconnects === null ? "not measured" : s.p5_reconnects;
+    $("p5latency").textContent = s.p5_one_way_max_us === null
+      ? "not measured" : `${s.p5_one_way_mean_us ?? "—"} / ${s.p5_one_way_max_us} µs`;
+    $("p5rtt").textContent = `${s.rtt} / ${s.send_failures === null ? "failures not measured" : `${s.send_failures} send failures`}`;
+    renderSparkline(s.p5_one_way_max_us);
+    renderRisk(s);
+    renderResources(s);
+    $("policy").textContent = `Politique : ${s.scheduler || "not measured"}`;
+    renderJobs(s);
+    renderTimeline(s);
+    renderBreakdown(s);
+    renderHistory(s);
+    renderBenchmark(s.benchmark);
+  }
+  async function refresh() {
+    if (refreshBusy) return;
+    refreshBusy = true;
+    try {
+      const [s, logs] = await Promise.all([request("/api/status"), request("/api/logs")]);
+      showError("");
+      renderStatus(s);
+      if (!pausedLogs) renderLogs(logs.lines || []);
+    } catch (error) {
+      showError(`Serveur de démo inaccessible ou réponse invalide : ${error.message}`);
+    } finally {
+      refreshBusy = false;
     }
-    async function refresh() {
-      try {
-        const response = await fetch('/api/status');
-        const s = await response.json();
-        setNode('node_a', s.node_a);
-        setNode('node_b', s.node_b);
-        setNode('node_c', s.node_c);
-        document.getElementById('port_c').textContent =
-          s.mode === 'tcp' ? 'TCP loopback 5070' : 'Transport local en mémoire';
-        document.getElementById('notice').textContent = s.message || '';
-        document.getElementById('p2').textContent =
-          `Scenario=${s.scenario}; readings replayed=${s.event_count}; send failures=${s.send_failures}`;
-        document.getElementById('ai_result').textContent =
-          s.risk === null ? 'En attente' : `risk=${s.risk}; source=${s.risk_source}; serveur=${s.ai}`;
-        document.getElementById('gate_result').textContent =
-          s.gate === null ? 'En attente' : `TU701 -> ${s.gate}; G12 est indisponible selon P3`;
-        document.getElementById('scheduler').textContent =
-          s.scheduler === null ? 'En attente' : `Politique=${s.scheduler}; voir les jobs/deadlines dans le journal`;
-        document.getElementById('p5_metrics').textContent =
-          s.p5_queued === null ? 'Compteurs disponibles à l’arrêt du core' :
-          `queued=${s.p5_queued}; received=${s.p5_received}; drops=${s.p5_drops}; reconnects=${s.p5_reconnects}; max one-way=${s.p5_max_one_way_us} us; RTT=${s.rtt}`;
-        document.getElementById('decision').textContent =
-          s.risk === null ? 'En attente' :
-          `FINAL DECISION risk=${s.risk} gate=${s.gate}; end-to-end=${s.end_to_end_ms ?? 'en cours'} ms`;
-        document.getElementById('timeline').textContent =
-          s.timeline.join('\n') || 'En attente du scénario.';
-        document.getElementById('banner').style.display =
-          s.running && s.ai === 'down' ? 'block' : 'none';
-      } catch (error) {
-        showError(`Échec de lecture du statut: ${error.message}`);
-      }
+  }
+  function renderLogs(lines) {
+    const host = $("rawLogs");
+    const source = $("logSource").value;
+    const search = $("logSearch").value.toLowerCase();
+    const hideNoise = $("hideNoise").checked;
+    const filtered = lines.filter((entry) =>
+      (!source || entry.source === source) &&
+      (!search || entry.line.toLowerCase().includes(search)) &&
+      !(hideNoise && /peer node=\d+ unavailable/.test(entry.line)));
+    host.replaceChildren();
+    if (!filtered.length) {
+      host.textContent = hideNoise ? "Aucune ligne après filtre (les lignes reconnect bruyantes peuvent être masquées)." : "Aucun log disponible.";
+      return;
     }
-    setInterval(refresh, 500);
-    refresh();
-  </script>
+    filtered.forEach((entry) => {
+      const line = document.createElement("div");
+      line.className = "raw-line";
+      if (/peer node=\d+ unavailable/.test(entry.line)) line.classList.add("raw-noisy");
+      line.textContent = `[${entry.source}] ${entry.line}`;
+      host.appendChild(line);
+    });
+    if ($("logAutoscroll").checked) host.scrollTop = host.scrollHeight;
+  }
+  $("start").addEventListener("click", () => {
+    const delay = Number($("delay").value), queue = Number($("queue").value);
+    if (!Number.isInteger(delay) || delay < 0 || delay > 1440 ||
+        !Number.isInteger(queue) || queue < 0 || queue > 100000) {
+      showError("Saisir un retard entre 0 et 1440 et une file entière entre 0 et 100000.");
+      return;
+    }
+    post("/api/start", {
+      flight: $("flight").value, delay, queue, rate: $("rate").value, mode: $("mode").value,
+    });
+  });
+  $("killAi").addEventListener("click", () => post("/api/kill_ai"));
+  $("restartAi").addEventListener("click", () => post("/api/restart_ai"));
+  $("reset").addEventListener("click", () => post("/api/reset"));
+  $("connections").addEventListener("click", async () => {
+    $("connectionsOutput").classList.remove("hidden");
+    $("connectionsOutput").textContent = "Capture ss en cours…";
+    try {
+      const result = await request("/api/connections");
+      $("connectionsOutput").textContent = result.output || result.error || "Aucune connexion sur 5050/5060/5070.";
+    } catch (error) {
+      $("connectionsOutput").textContent = `ss indisponible : ${error.message}`;
+    }
+  });
+  $("pauseTimeline").addEventListener("click", (event) => {
+    pausedTimeline = !pausedTimeline;
+    event.currentTarget.textContent = pausedTimeline ? "Reprendre" : "Pause";
+    if (!pausedTimeline && lastStatus) renderTimeline(lastStatus);
+  });
+  $("pauseLogs").addEventListener("click", (event) => {
+    pausedLogs = !pausedLogs;
+    event.currentTarget.textContent = pausedLogs ? "Reprendre" : "Pause";
+  });
+  ["nodeFilter", "typeFilter", "search"].forEach((id) =>
+    $(id).addEventListener("input", () => lastStatus && renderTimeline(lastStatus)));
+  ["logSource", "logSearch", "hideNoise"].forEach((id) =>
+    $(id).addEventListener("input", () => refresh()));
+  $("themeToggle").addEventListener("click", () => {
+    const light = document.documentElement.classList.toggle("light");
+    $("themeToggle").textContent = light ? "Thème sombre" : "Thème clair";
+  });
+  $("presenterToggle").addEventListener("click", () => {
+    const active = document.body.classList.toggle("presenter");
+    document.documentElement.style.setProperty("--presenter", active ? "1.25" : "1");
+    $("presenterToggle").textContent = active ? "Presenter mode: ON" : "Presenter mode";
+  });
+  window.setInterval(refresh, 500);
+  refresh();
+</script>
 </body>
 </html>

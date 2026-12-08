@@ -90,7 +90,8 @@ test: all
 			NODE_C_HOST=127.0.0.1 NODE_C_PORT=25072 \
 			./$(BUILD)/bench_latency sender 100 0; \
 		wait "$$server_pid"; \
-		cat /tmp/p5_bench_receiver.log
+		cat /tmp/p5_bench_receiver.log; \
+		python3 tests/demo_http_test.py
 
 run-echo: $(BUILD)/echo_test
 	@set -eu; \
