@@ -40,7 +40,8 @@ int main(void)
     if (net_shutdown() != 0) failures++;
     if (recv_msg(NODE_DECISION_C, &received) != -ESHUTDOWN) failures++;
 
-    printf("bad_input_test: %s failures=%d drop_count=%lld\n",
+    printf("bad_input_test: %s failures=%d drop_count=%lld "
+           "cases=invalid_arguments,queue_full,shutdown\n",
            failures == 0 ? "PASS" : "FAIL", failures, dropped);
     return failures == 0 ? 0 : 1;
 }

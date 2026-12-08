@@ -5,10 +5,13 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +31,16 @@
 #define WIRE_TIMESTAMP_OFFSET 32
 #define WIRE_PAYLOAD_OFFSET 40
 #define MAX_AI_LINE 4096
+#define AI_RESULT_CAPACITY 16
+#define RECEIVE_SAMPLE_CAPACITY 65536
+#define RECONNECT_INITIAL_MS 50
+#define RECONNECT_MAX_MS 1000
+
+typedef enum {
+    PEER_CONNECTING,
+    PEER_UP,
+    PEER_DOWN
+} peer_state_t;
 
 typedef struct {
     message_t messages[QUEUE_CAPACITY_DEFAULT];
@@ -41,18 +54,41 @@ static pthread_mutex_t queue_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t queues_once = PTHREAD_ONCE_INIT;
 static pthread_once_t init_once = PTHREAD_ONCE_INIT;
 static pthread_t listener_thread;
-static pthread_t reconnect_thread;
 static int listener_started;
-static int reconnect_started;
 static int listener_fd = -1;
-static int shutting_down;
+static atomic_int shutting_down;
+static atomic_int outbound_stopping;
 static size_t queue_capacity = QUEUE_CAPACITY_DEFAULT;
 static long long drop_count;
 static long long received_count;
 static long long receive_latency_sum_us;
 static long long receive_latency_max_us;
-static message_t pending_ai_result;
-static int has_pending_ai_result;
+static struct {
+    int occupied;
+    unsigned long long sequence;
+    message_t message;
+} pending_ai_results[AI_RESULT_CAPACITY];
+static unsigned long long ai_result_sequence;
+static struct {
+    int valid;
+    int message_id;
+    long long timestamp_us;
+} receive_samples[RECEIVE_SAMPLE_CAPACITY];
+static size_t receive_sample_cursor;
+static pthread_mutex_t outbound_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    node_id_t node;
+    message_t messages[QUEUE_CAPACITY_DEFAULT];
+    size_t head;
+    size_t count;
+    peer_state_t state;
+    unsigned int retry_ms;
+    unsigned int scheduled_retry_ms;
+    struct timespec retry_at;
+    pthread_cond_t available;
+    pthread_t thread;
+    int started;
+} outbound_peers[NODE_COUNT];
 
 static long long now_us(void)
 {
@@ -131,6 +167,12 @@ static void initialize_queues(void)
         queues[index].head = 0;
         queues[index].count = 0;
         pthread_cond_init(&queues[index].available, NULL);
+        outbound_peers[index].node = (node_id_t)index;
+        outbound_peers[index].head = 0;
+        outbound_peers[index].count = 0;
+        outbound_peers[index].state = PEER_CONNECTING;
+        outbound_peers[index].retry_ms = RECONNECT_INITIAL_MS;
+        pthread_cond_init(&outbound_peers[index].available, NULL);
     }
 }
 
@@ -223,6 +265,17 @@ static int set_socket_timeout(int socket_fd)
     return 0;
 }
 
+static void set_send_timeout(int socket_fd)
+{
+    struct timeval timeout;
+    timeout.tv_sec = SOCKET_TIMEOUT_MS / 1000;
+    timeout.tv_usec = (SOCKET_TIMEOUT_MS % 1000) * 1000;
+    (void)setsockopt(socket_fd, SOL_SOCKET, SO_SNDTIMEO,
+                     &timeout, sizeof(timeout));
+    (void)setsockopt(socket_fd, IPPROTO_TCP, TCP_NODELAY,
+                     &(int){1}, sizeof(int));
+}
+
 static int send_all(int socket_fd, const unsigned char *data, size_t length)
 {
     size_t sent = 0;
@@ -290,7 +343,7 @@ static int enqueue_message(node_id_t node, const message_t *message)
     }
     pthread_once(&queues_once, initialize_queues);
     pthread_mutex_lock(&queue_mutex);
-    if (shutting_down) {
+    if (atomic_load(&shutting_down)) {
         pthread_mutex_unlock(&queue_mutex);
         return -ESHUTDOWN;
     }
@@ -314,6 +367,7 @@ static int connect_tcp(const char *host, uint16_t port)
 {
     struct sockaddr_in address;
     int socket_fd;
+    int flags;
     if (host == NULL || host[0] == '\0' || port == 0) return -EINVAL;
     memset(&address, 0, sizeof(address));
     address.sin_family = AF_INET;
@@ -326,12 +380,70 @@ static int connect_tcp(const char *host, uint16_t port)
         close(socket_fd);
         return result;
     }
+    flags = fcntl(socket_fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(socket_fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+        int result = -errno;
+        close(socket_fd);
+        return result;
+    }
     if (connect(socket_fd, (struct sockaddr *)&address, sizeof(address)) != 0) {
+        struct pollfd poll_fd;
+        int poll_result;
+        int socket_error = 0;
+        socklen_t error_size = sizeof(socket_error);
+        if (errno != EINPROGRESS) {
+            int result = -errno;
+            close(socket_fd);
+            return result;
+        }
+        poll_fd.fd = socket_fd;
+        poll_fd.events = POLLOUT;
+        poll_fd.revents = 0;
+        do {
+            poll_result = poll(&poll_fd, 1, SOCKET_TIMEOUT_MS);
+        } while (poll_result < 0 && errno == EINTR);
+        if (poll_result <= 0 ||
+            getsockopt(socket_fd, SOL_SOCKET, SO_ERROR,
+                       &socket_error, &error_size) != 0 ||
+            socket_error != 0) {
+            int result = poll_result == 0 ? -ETIMEDOUT :
+                (poll_result < 0 ? -errno :
+                 (socket_error != 0 ? -socket_error : -errno));
+            close(socket_fd);
+            return result;
+        }
+    }
+    if (fcntl(socket_fd, F_SETFL, flags) != 0) {
         int result = -errno;
         close(socket_fd);
         return result;
     }
     return socket_fd;
+}
+
+static int store_ai_result(const message_t *response)
+{
+    size_t index;
+    size_t free_index = AI_RESULT_CAPACITY;
+    size_t start_index = (size_t)(uint32_t)response->id %
+                         AI_RESULT_CAPACITY;
+    for (index = 0; index < AI_RESULT_CAPACITY; index++) {
+        size_t slot = (start_index + index) % AI_RESULT_CAPACITY;
+        if (pending_ai_results[slot].occupied &&
+            pending_ai_results[slot].message.id == response->id) {
+            return -EEXIST;
+        }
+        if (!pending_ai_results[slot].occupied &&
+            free_index == AI_RESULT_CAPACITY) {
+            free_index = slot;
+        }
+    }
+    if (free_index == AI_RESULT_CAPACITY) return -EAGAIN;
+    pending_ai_results[free_index].occupied = 1;
+    pending_ai_results[free_index].sequence = ++ai_result_sequence;
+    pending_ai_results[free_index].message = *response;
+    pthread_cond_signal(&queues[NODE_DECISION_C].available);
+    return 0;
 }
 
 static int ai_request(const message_t *request, message_t *response)
@@ -376,58 +488,263 @@ static int ai_request(const message_t *request, message_t *response)
     return 0;
 }
 
-static int tcp_send_msg(node_id_t node, const message_t *message)
+static void record_drop(const char *reason, node_id_t node, int message_id)
 {
-    int socket_fd;
+    long long total;
+    pthread_mutex_lock(&queue_mutex);
+    total = ++drop_count;
+    pthread_mutex_unlock(&queue_mutex);
+    fprintf(stderr, "[P5] drop node=%d id=%d count=%lld: %s\n",
+            (int)node, message_id, total, reason);
+}
+
+static void schedule_peer_retry(node_id_t node)
+{
+    outbound_peers[node].scheduled_retry_ms =
+        outbound_peers[node].retry_ms;
+    outbound_peers[node].state = PEER_DOWN;
+    clock_gettime(CLOCK_REALTIME, &outbound_peers[node].retry_at);
+    outbound_peers[node].retry_at.tv_sec +=
+        (time_t)(outbound_peers[node].retry_ms / 1000U);
+    outbound_peers[node].retry_at.tv_nsec +=
+        (long)(outbound_peers[node].retry_ms % 1000U) * 1000000L;
+    if (outbound_peers[node].retry_at.tv_nsec >= 1000000000L) {
+        outbound_peers[node].retry_at.tv_sec++;
+        outbound_peers[node].retry_at.tv_nsec -= 1000000000L;
+    }
+    if (outbound_peers[node].retry_ms < RECONNECT_MAX_MS) {
+        outbound_peers[node].retry_ms *= 2U;
+        if (outbound_peers[node].retry_ms > RECONNECT_MAX_MS) {
+            outbound_peers[node].retry_ms = RECONNECT_MAX_MS;
+        }
+    }
+}
+
+static int peer_process_message(node_id_t node, int *socket_fd,
+                                const message_t *message)
+{
     int result;
     if (node == NODE_AI_B) {
         message_t response;
         result = ai_request(message, &response);
-        if (result != 0) return result;
+        if (result != 0) {
+            fprintf(stderr, "[P5] AI request id=%d failed: %d\n",
+                    message->id, result);
+            return result;
+        }
         response.timestamp_us = now_us();
         pthread_mutex_lock(&queue_mutex);
-        if (has_pending_ai_result) {
-            pthread_mutex_unlock(&queue_mutex);
-            return -EAGAIN;
-        }
-        pending_ai_result = response;
-        has_pending_ai_result = 1;
-        pthread_cond_signal(&queues[NODE_DECISION_C].available);
+        result = store_ai_result(&response);
         pthread_mutex_unlock(&queue_mutex);
-        return 0;
+        return result;
     }
-    socket_fd = connect_tcp(node_env_host(node), node_env_port(node));
-    if (socket_fd < 0) return socket_fd;
-    result = send_frame(socket_fd, message);
-    close(socket_fd);
-    return result;
+    return send_frame(*socket_fd, message);
+}
+
+static void *outbound_worker(void *argument)
+{
+    node_id_t node = (node_id_t)(intptr_t)argument;
+    int socket_fd = -1;
+    unsigned int shutdown_connect_attempts = 0;
+    for (;;) {
+        message_t message;
+        int should_connect = 0;
+        int have_message = 0;
+        int stopping;
+        pthread_mutex_lock(&outbound_mutex);
+        stopping = atomic_load(&outbound_stopping);
+        if (stopping && outbound_peers[node].state == PEER_DOWN &&
+            (outbound_peers[node].count == 0 ||
+             shutdown_connect_attempts >= 2U)) {
+            while (outbound_peers[node].count > 0) {
+                size_t head = outbound_peers[node].head;
+                int dropped_id = outbound_peers[node].messages[head].id;
+                outbound_peers[node].head =
+                    (head + 1) % QUEUE_CAPACITY_DEFAULT;
+                outbound_peers[node].count--;
+                pthread_mutex_unlock(&outbound_mutex);
+                record_drop("shutdown while peer unavailable", node, dropped_id);
+                pthread_mutex_lock(&outbound_mutex);
+            }
+            pthread_mutex_unlock(&outbound_mutex);
+            break;
+        }
+        if (outbound_peers[node].state != PEER_UP) {
+            struct timespec now;
+            clock_gettime(CLOCK_REALTIME, &now);
+            if (stopping && outbound_peers[node].count > 0) {
+                outbound_peers[node].state = PEER_CONNECTING;
+                should_connect = 1;
+            } else if (outbound_peers[node].state == PEER_CONNECTING ||
+                now.tv_sec > outbound_peers[node].retry_at.tv_sec ||
+                (now.tv_sec == outbound_peers[node].retry_at.tv_sec &&
+                 now.tv_nsec >= outbound_peers[node].retry_at.tv_nsec)) {
+                outbound_peers[node].state = PEER_CONNECTING;
+                should_connect = 1;
+            } else {
+                (void)pthread_cond_timedwait(&outbound_peers[node].available,
+                                             &outbound_mutex,
+                                             &outbound_peers[node].retry_at);
+            }
+        } else if (outbound_peers[node].count > 0) {
+            size_t head = outbound_peers[node].head;
+            message = outbound_peers[node].messages[head];
+            outbound_peers[node].head =
+                (head + 1) % QUEUE_CAPACITY_DEFAULT;
+            outbound_peers[node].count--;
+            have_message = 1;
+        } else if (stopping) {
+            pthread_mutex_unlock(&outbound_mutex);
+            break;
+        } else {
+            pthread_cond_wait(&outbound_peers[node].available,
+                              &outbound_mutex);
+        }
+        pthread_mutex_unlock(&outbound_mutex);
+
+        if (should_connect) {
+            int connected = connect_tcp(node_env_host(node), node_env_port(node));
+            int connect_error = connected < 0 ? connected : 0;
+            if (node == NODE_AI_B && connected >= 0) {
+                close(connected);
+                connected = -1;
+            } else if (connected >= 0) {
+                set_send_timeout(connected);
+            }
+            pthread_mutex_lock(&outbound_mutex);
+            if (connect_error == 0) {
+                socket_fd = connected;
+                outbound_peers[node].state = PEER_UP;
+                outbound_peers[node].retry_ms = RECONNECT_INITIAL_MS;
+                fprintf(stderr, "[P5] peer node=%d reconnected\n", (int)node);
+                pthread_cond_broadcast(&outbound_peers[node].available);
+            } else {
+                schedule_peer_retry(node);
+                if (atomic_load(&outbound_stopping)) {
+                    shutdown_connect_attempts++;
+                    if (shutdown_connect_attempts < 2U) {
+                        outbound_peers[node].state = PEER_CONNECTING;
+                    }
+                }
+                if (!atomic_load(&shutting_down)) {
+                    fprintf(stderr,
+                            "[P5] peer node=%d unavailable (%d); reconnect in %u ms\n",
+                            (int)node, connect_error,
+                            outbound_peers[node].scheduled_retry_ms);
+                }
+            }
+            pthread_mutex_unlock(&outbound_mutex);
+            if (atomic_load(&outbound_stopping) &&
+                shutdown_connect_attempts < 2U && connect_error != 0) {
+                struct timespec pause = {0, 50000000L};
+                nanosleep(&pause, NULL);
+            }
+            continue;
+        }
+
+        if (have_message) {
+            int result = peer_process_message(node, &socket_fd, &message);
+            if (result != 0) {
+                int connection_failed = result != -EBADMSG &&
+                    result != -EMSGSIZE && result != -EINVAL &&
+                    result != -EEXIST && result != -EAGAIN;
+                record_drop("asynchronous send failed", node, message.id);
+                if (connection_failed) {
+                    if (socket_fd >= 0) {
+                        close(socket_fd);
+                        socket_fd = -1;
+                    }
+                    pthread_mutex_lock(&outbound_mutex);
+                    schedule_peer_retry(node);
+                    pthread_cond_broadcast(&outbound_peers[node].available);
+                    pthread_mutex_unlock(&outbound_mutex);
+                }
+            }
+        }
+    }
+    if (socket_fd >= 0) close(socket_fd);
+    return NULL;
+}
+
+static void start_outbound_workers(void)
+{
+    node_id_t node;
+    for (node = NODE_FLIGHTS_A; node <= NODE_DECISION_C; node++) {
+        if (pthread_create(&outbound_peers[node].thread, NULL,
+                           outbound_worker, (void *)(intptr_t)node) == 0) {
+            outbound_peers[node].started = 1;
+        } else {
+            outbound_peers[node].state = PEER_DOWN;
+            fprintf(stderr, "[P5] could not start peer worker node=%d\n",
+                    (int)node);
+        }
+    }
+}
+
+static int tcp_send_msg(node_id_t node, const message_t *message)
+{
+    unsigned char body[WIRE_BODY_SIZE];
+    int result = encode_message(message, body);
+    if (result != 0) return result;
+    if (node > NODE_DECISION_C) return -EINVAL;
+    pthread_mutex_lock(&outbound_mutex);
+    if (atomic_load(&shutting_down) || atomic_load(&outbound_stopping)) {
+        pthread_mutex_unlock(&outbound_mutex);
+        return -ESHUTDOWN;
+    }
+    if (outbound_peers[node].state == PEER_DOWN) {
+        pthread_mutex_unlock(&outbound_mutex);
+        return -EHOSTUNREACH;
+    }
+    if (outbound_peers[node].count >= queue_capacity) {
+        pthread_mutex_unlock(&outbound_mutex);
+        record_drop("outbound queue full", node, message->id);
+        return -EAGAIN;
+    }
+    {
+        size_t tail = (outbound_peers[node].head +
+                       outbound_peers[node].count) % QUEUE_CAPACITY_DEFAULT;
+        outbound_peers[node].messages[tail] = *message;
+        outbound_peers[node].count++;
+    }
+    pthread_cond_signal(&outbound_peers[node].available);
+    pthread_mutex_unlock(&outbound_mutex);
+    return 0;
 }
 
 static void *connection_thread(void *argument)
 {
     intptr_t socket_fd = (intptr_t)argument;
-    message_t message;
-    int result;
-    long long received_us;
-    result = recv_frame((int)socket_fd, &message);
-    received_us = now_us();
-    if (result == 0) {
-        long long latency_us;
-        result = enqueue_message(own_node(), &message);
-        pthread_mutex_lock(&queue_mutex);
-        received_count++;
-        if (message.timestamp_us > 0 && received_us >= message.timestamp_us) {
-            latency_us = received_us - message.timestamp_us;
-            receive_latency_sum_us += latency_us;
-            if (latency_us > receive_latency_max_us) {
-                receive_latency_max_us = latency_us;
+    for (;;) {
+        message_t message;
+        int result = recv_frame((int)socket_fd, &message);
+        long long received_us = now_us();
+        if (result != 0) {
+            if (result != -ECONNRESET && result != -ESHUTDOWN) {
+                fprintf(stderr, "[P5] receive failed: %d\n", result);
             }
+            break;
         }
-        pthread_mutex_unlock(&queue_mutex);
-    } else {
-        if (result != -ECONNRESET) {
-            fprintf(stderr, "[P5] receive failed: %d\n", result);
+        {
+            long long latency_us;
+            pthread_mutex_lock(&queue_mutex);
+            received_count++;
+            if (message.timestamp_us > 0 &&
+                received_us >= message.timestamp_us) {
+                latency_us = received_us - message.timestamp_us;
+                receive_latency_sum_us += latency_us;
+                if (latency_us > receive_latency_max_us) {
+                    receive_latency_max_us = latency_us;
+                }
+            }
+            receive_samples[receive_sample_cursor].valid = 1;
+            receive_samples[receive_sample_cursor].message_id = message.id;
+            receive_samples[receive_sample_cursor].timestamp_us = received_us;
+            receive_sample_cursor = (receive_sample_cursor + 1) %
+                                   RECEIVE_SAMPLE_CAPACITY;
+            pthread_mutex_unlock(&queue_mutex);
         }
+        if (enqueue_message(own_node(), &message) != 0) continue;
     }
     close((int)socket_fd);
     return NULL;
@@ -435,18 +752,19 @@ static void *connection_thread(void *argument)
 
 static void *listener_worker(void *argument)
 {
-    (void)argument;
+    int server_fd = (int)(intptr_t)argument;
     for (;;) {
         int client_fd;
         pthread_t thread;
-        client_fd = accept(listener_fd, NULL, NULL);
+        client_fd = accept(server_fd, NULL, NULL);
         if (client_fd < 0) {
             if (errno == EINTR) continue;
-            if (shutting_down) break;
+            if (atomic_load(&shutting_down)) break;
             fprintf(stderr, "[P5] accept failed: %d\n", -errno);
             break;
         }
-        (void)set_socket_timeout(client_fd);
+        (void)setsockopt(client_fd, IPPROTO_TCP, TCP_NODELAY,
+                         &(int){1}, sizeof(int));
         if (pthread_create(&thread, NULL, connection_thread,
                            (void *)(intptr_t)client_fd) != 0) {
             fprintf(stderr, "[P5] could not create receiver thread\n");
@@ -454,37 +772,6 @@ static void *listener_worker(void *argument)
         } else {
             pthread_detach(thread);
         }
-    }
-    return NULL;
-}
-
-static void reconnect_probe(void)
-{
-    node_id_t node;
-    int socket_fd;
-    for (node = NODE_FLIGHTS_A; node < NODE_COUNT; node++) {
-        if (node == NODE_AI_B) {
-            socket_fd = connect_tcp(node_env_host(NODE_AI_B),
-                                    node_env_port(NODE_AI_B));
-        } else {
-            socket_fd = connect_tcp(node_env_host(node),
-                                    node_env_port(node));
-        }
-        if (socket_fd >= 0) close(socket_fd);
-    }
-}
-
-static void *reconnect_worker(void *argument)
-{
-    struct timespec delay = {0, 500000000L};
-    (void)argument;
-    while (!shutting_down) {
-        reconnect_probe();
-        while (!shutting_down &&
-               nanosleep(&delay, &delay) != 0 && errno == EINTR) {
-        }
-        delay.tv_sec = 0;
-        delay.tv_nsec = 500000000L;
     }
     return NULL;
 }
@@ -515,7 +802,8 @@ static void start_listener(void)
         listener_fd = -1;
         return;
     }
-    if (pthread_create(&listener_thread, NULL, listener_worker, NULL) == 0) {
+    if (pthread_create(&listener_thread, NULL, listener_worker,
+                       (void *)(intptr_t)listener_fd) == 0) {
         listener_started = 1;
         printf("[P5] TCP listener node=%d host=%s port=%u\n",
                (int)node, node_env_host(node), (unsigned)port);
@@ -531,10 +819,7 @@ static void initialize_network(void)
     (void)initialize_queues;
     if (tcp_mode_enabled()) {
         start_listener();
-        if (pthread_create(&reconnect_thread, NULL,
-                           reconnect_worker, NULL) == 0) {
-            reconnect_started = 1;
-        }
+        start_outbound_workers();
     }
 }
 
@@ -552,6 +837,9 @@ int send_msg(node_id_t node, const message_t *msg)
 int recv_msg(node_id_t node, message_t *msg)
 {
     message_queue_t *queue;
+    size_t index;
+    size_t result_index = AI_RESULT_CAPACITY;
+    unsigned long long result_sequence = 0;
     if (node < NODE_FLIGHTS_A || node >= NODE_COUNT || msg == NULL) {
         return -EINVAL;
     }
@@ -559,16 +847,36 @@ int recv_msg(node_id_t node, message_t *msg)
     pthread_once(&init_once, initialize_network);
     pthread_mutex_lock(&queue_mutex);
     queue = &queues[node];
-    while (queue->count == 0 && !has_pending_ai_result && !shutting_down) {
-        pthread_cond_wait(&queue->available, &queue_mutex);
+    for (index = 0; index < AI_RESULT_CAPACITY; index++) {
+        if (pending_ai_results[index].occupied &&
+            (result_index == AI_RESULT_CAPACITY ||
+             pending_ai_results[index].sequence < result_sequence)) {
+            result_index = index;
+            result_sequence = pending_ai_results[index].sequence;
+        }
     }
-    if (shutting_down) {
+    while (queue->count == 0 &&
+           !(node == NODE_DECISION_C && result_index < AI_RESULT_CAPACITY) &&
+           !atomic_load(&shutting_down)) {
+        pthread_cond_wait(&queue->available, &queue_mutex);
+        result_index = AI_RESULT_CAPACITY;
+        result_sequence = 0;
+        for (index = 0; index < AI_RESULT_CAPACITY; index++) {
+            if (pending_ai_results[index].occupied &&
+                (result_index == AI_RESULT_CAPACITY ||
+                 pending_ai_results[index].sequence < result_sequence)) {
+                result_index = index;
+                result_sequence = pending_ai_results[index].sequence;
+            }
+        }
+    }
+    if (atomic_load(&shutting_down) || atomic_load(&outbound_stopping)) {
         pthread_mutex_unlock(&queue_mutex);
         return -ESHUTDOWN;
     }
-    if (node == NODE_DECISION_C && has_pending_ai_result) {
-        memcpy(msg, &pending_ai_result, sizeof(*msg));
-        has_pending_ai_result = 0;
+    if (node == NODE_DECISION_C && result_index < AI_RESULT_CAPACITY) {
+        memcpy(msg, &pending_ai_results[result_index].message, sizeof(*msg));
+        pending_ai_results[result_index].occupied = 0;
         pthread_mutex_unlock(&queue_mutex);
         return 0;
     }
@@ -583,8 +891,24 @@ int net_shutdown(void)
 {
     size_t index;
     pthread_once(&queues_once, initialize_queues);
+    if (tcp_mode_enabled()) {
+        pthread_mutex_lock(&outbound_mutex);
+        atomic_store(&outbound_stopping, 1);
+        for (index = (size_t)NODE_FLIGHTS_A;
+             index <= (size_t)NODE_DECISION_C; index++) {
+            pthread_cond_broadcast(&outbound_peers[index].available);
+        }
+        pthread_mutex_unlock(&outbound_mutex);
+        for (index = (size_t)NODE_FLIGHTS_A;
+             index <= (size_t)NODE_DECISION_C; index++) {
+            if (outbound_peers[index].started) {
+                pthread_join(outbound_peers[index].thread, NULL);
+                outbound_peers[index].started = 0;
+            }
+        }
+    }
     pthread_mutex_lock(&queue_mutex);
-    shutting_down = 1;
+    atomic_store(&shutting_down, 1);
     for (index = 0; index < NODE_COUNT; index++) {
         pthread_cond_broadcast(&queues[index].available);
     }
@@ -597,10 +921,6 @@ int net_shutdown(void)
     if (listener_started) {
         pthread_join(listener_thread, NULL);
         listener_started = 0;
-    }
-    if (reconnect_started) {
-        pthread_join(reconnect_thread, NULL);
-        reconnect_started = 0;
     }
     return 0;
 }
@@ -617,4 +937,23 @@ int net_get_stats(long long *received, long long *dropped,
     if (recv_latency_max_us != NULL) *recv_latency_max_us = receive_latency_max_us;
     pthread_mutex_unlock(&queue_mutex);
     return 0;
+}
+
+int net_get_receive_timestamp(int message_id, long long *timestamp_us)
+{
+    size_t index;
+    int found = 0;
+    if (timestamp_us == NULL) return -EINVAL;
+    pthread_mutex_lock(&queue_mutex);
+    for (index = 0; index < RECEIVE_SAMPLE_CAPACITY; index++) {
+        if (receive_samples[index].valid &&
+            receive_samples[index].message_id == message_id) {
+            *timestamp_us = receive_samples[index].timestamp_us;
+            receive_samples[index].valid = 0;
+            found = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&queue_mutex);
+    return found ? 0 : -ENOENT;
 }
