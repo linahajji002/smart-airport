@@ -1,0 +1,6 @@
+run,mode,rate,event_count,send_failures,drops,ai_risk,gate,end_to_end_ms,ai_result_ms,source,conditions
+normal,local,x1,4,0,0,0.8700,G15,1525.945,,fallback,WSL2 loopback updated main make-C-core run no per-run speedup
+overload,local,x2,4,0,0,0.8755,G15,385.669,,server,WSL2 loopback updated main make-C-core run-overload
+normal,tcp,x1,4,0,0,0.8755,,not_measured,,server,separate P1/P2/P5 processes WSL2 loopback
+overload,tcp,x2,4,0,0,0.8755,,not_measured,,server,separate P1/P2/P5 processes WSL2 loopback
+professor,tcp,x100,3,0,0,0.8755,,not_measured,0.1826,server,TU701 delay25 G12 unavailable queue150 separate P1/P2/P5 processes WSL2 loopback

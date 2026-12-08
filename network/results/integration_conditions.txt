@@ -1,0 +1,1 @@
+WSL2 Ubuntu 24.04 loopback 127.0.0.1; separate P1/P2/P5 processes on ports 5050/5060/5070; real P1 model; P2 normal x1 and overload x2; professor x100; date 2026-12-08.

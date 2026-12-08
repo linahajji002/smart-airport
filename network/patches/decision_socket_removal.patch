@@ -1,11 +1,14 @@
+diff --git a/core/decision.c b/core/decision.c
+index c802fed..594b590 100644
 --- a/core/decision.c
 +++ b/core/decision.c
-@@ -6,20 +6,12 @@
+@@ -6,17 +6,13 @@
  #include "../scheduler/scheduler.h"
  #include "rt.h"
  
 -#include <arpa/inet.h>
  #include <errno.h>
+ #include <math.h>
  #include <pthread.h>
  #include <stdio.h>
  #include <stdlib.h>
@@ -14,19 +17,17 @@
 -#include <sys/time.h>
  #include <time.h>
 -#include <unistd.h>
--
--#ifndef PORT_AI
--#define PORT_AI 5050
--#endif
  
- #define MAX_TIMELINE_STEPS 32
- 
-@@ -138,103 +130,36 @@
+ #ifndef PORT_AI
+ #define PORT_AI 5050
+@@ -146,103 +142,38 @@ static void timeline_request(const char *source, long long timestamp_us)
    record_timeline("AI request sent", "TU701", detail, timestamp_us);
  }
  
 -static void sleep_retry_interval(void)
--{
++static void infer_connection_risk(const message_t *event, double *risk,
++                                  double *inference_ms, char *source)
+ {
 -  struct timespec delay = {0, 50000000L};
 -  while (nanosleep(&delay, &delay) != 0 && errno == EINTR) {
 -  }
@@ -84,8 +85,8 @@
 -  return 0;
 -}
 -
- static void infer_connection_risk(const message_t *event, double *risk, double *inference_ms, char *source)
- {
+-static void infer_connection_risk(const message_t *event, double *risk, double *inference_ms, char *source)
+-{
 -  char request[256];
 -  char response[512];
 -  int socket_fd = connect_ai_server();
@@ -117,7 +118,8 @@
 +  timeline_request("server", ai_request.timestamp_us);
 +  status = recv_msg(NODE_DECISION_C, &ai_result);
 +  if (status != 0 || ai_result.type != EV_AI_RESULT || ai_result.id != ai_request.id) {
-+    fprintf(stderr, "warning: P5 AI result unavailable or mismatched (%d); using fixed risk 0.87\n", status);
++    fprintf(stderr, "warning: P5 AI result unavailable or mismatched (%d); using fixed risk 0.87\n",
++            status);
 +    return;
 +  }
 +  if (parse_number(ai_result.payload, "risk", 0, risk) == 0 &&
@@ -132,12 +134,11 @@
 -      close(socket_fd);
 -      return;
 -    }
--  }
++    return;
+   }
 -  close(socket_fd);
 -  if (!request_sent) timeline_request(source, now_us());
 -  snprintf(source, 16, "%s", "fallback");
-+    return;
-+  }
    *risk = 0.87;
    *inference_ms = 0.0;
 -  fprintf(stderr, "warning: AI response unavailable or invalid; using fixed risk 0.87\n");
@@ -145,7 +146,7 @@
  }
  
  void decision_ai_prediction_task(void)
-@@ -250,7 +175,7 @@
+@@ -258,7 +189,7 @@ void decision_ai_prediction_task(void)
    pthread_mutex_unlock(&state_mutex);
  
    infer_connection_risk(&delay_event, &risk, &inference_ms, source);

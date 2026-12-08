@@ -14,13 +14,14 @@ AI_TEST_DRIVER := tests/ai_test_driver.py
 BENCH := tests/bench_latency.c
 NODE_FLIGHTS := nodes/node_flights.c
 NODE_DECISION := nodes/node_decision.c
+P2_NODE_A := demo/p2_node_a.c
 
-.PHONY: all clean test run-echo benchmark
+.PHONY: all clean test run-echo benchmark p2-node-a integration
 
 all: $(BUILD)/echo_test $(BUILD)/bad_input_test $(BUILD)/ai_bridge_test \
 	$(BUILD)/net_tcp_test $(BUILD)/bench_latency \
 	$(BUILD)/tcp_protocol_test $(BUILD)/ai_client_test \
-	$(BUILD)/node_flights $(BUILD)/node_decision
+	$(BUILD)/node_flights $(BUILD)/node_decision $(BUILD)/p2_node_a
 
 $(BUILD):
 	mkdir -p $(BUILD)
@@ -51,6 +52,12 @@ $(BUILD)/node_flights: $(NODE_FLIGHTS) net.c net.h | $(BUILD)
 
 $(BUILD)/node_decision: $(NODE_DECISION) net.c net.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I.. -o $@ $(NODE_DECISION) net.c $(LDLIBS)
+
+$(BUILD)/p2_node_a: $(P2_NODE_A) net.c net.h ../events/injector.c ../events/monitors.c | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I.. -o $@ $(P2_NODE_A) net.c ../events/injector.c ../events/monitors.c \
+		../common/util.c ../common/log.c $(LDLIBS)
+
+p2-node-a: $(BUILD)/p2_node_a
 
 test: all
 	@set -eu; \
@@ -99,6 +106,44 @@ run-echo: $(BUILD)/echo_test
 benchmark: $(BUILD)/bench_latency
 	./tests/run_benchmark.sh $(BUILD)/bench_latency results/highload 10000 \
 		"2000 5000 10000 50000 0" 3 busywait
+
+integration: test p2-node-a
+	@set -eu; \
+		mkdir -p results/raw/integration; \
+		python3 ../ai/ai_server.py --host 127.0.0.1 --port 5050 >results/raw/integration/p1_normal.log 2>&1 & ai_pid=$$!; \
+		trap 'kill "$$ai_pid" 2>/dev/null || true; wait "$$ai_pid" 2>/dev/null || true' EXIT INT TERM; \
+		sleep 0.5; \
+		NET_MODE=tcp NET_NODE=2 NODE_C_HOST=127.0.0.1 NODE_C_PORT=5070 NODE_B_HOST=127.0.0.1 NODE_B_PORT=5050 \
+			./$(BUILD)/node_decision >results/raw/integration/node_c_normal.log 2>&1 & c_pid=$$!; \
+		sleep 0.5; \
+		env -u RATE_MULTIPLIER NET_MODE=tcp NET_NODE=0 NODE_A_HOST=127.0.0.1 NODE_A_PORT=5060 NODE_C_HOST=127.0.0.1 NODE_C_PORT=5070 \
+			./$(BUILD)/p2_node_a ../events/scenarios/normal.txt >results/raw/integration/node_a_normal.log 2>&1 & a_pid=$$!; \
+		sleep 2; \
+		ss -tnp >results/raw/integration/ss_normal.txt 2>&1 || true; \
+		wait "$$a_pid"; \
+		wait "$$c_pid"; \
+		kill "$$ai_pid" 2>/dev/null || true; wait "$$ai_pid" 2>/dev/null || true; \
+		trap - EXIT INT TERM; \
+		python3 ../ai/ai_server.py --host 127.0.0.1 --port 5050 >results/raw/integration/p1_overload.log 2>&1 & ai_pid=$$!; \
+		trap 'kill "$$ai_pid" 2>/dev/null || true; wait "$$ai_pid" 2>/dev/null || true' EXIT INT TERM; \
+		sleep 0.5; \
+		NET_MODE=tcp NET_NODE=2 NODE_C_HOST=127.0.0.1 NODE_C_PORT=5070 NODE_B_HOST=127.0.0.1 NODE_B_PORT=5050 \
+			./$(BUILD)/node_decision >results/raw/integration/node_c_overload.log 2>&1 & c_pid=$$!; \
+		sleep 0.5; \
+		RATE_MULTIPLIER=2 NET_MODE=tcp NET_NODE=0 NODE_A_HOST=127.0.0.1 NODE_A_PORT=5060 NODE_C_HOST=127.0.0.1 NODE_C_PORT=5070 \
+			./$(BUILD)/p2_node_a ../events/scenarios/normal.txt >results/raw/integration/node_a_overload.log 2>&1 & a_pid=$$!; \
+		sleep 2; \
+		ss -tnp >results/raw/integration/ss_overload.txt 2>&1 || true; \
+		wait "$$a_pid"; \
+		wait "$$c_pid"; \
+		kill "$$ai_pid" 2>/dev/null || true; wait "$$ai_pid" 2>/dev/null || true; \
+		trap - EXIT INT TERM; \
+		echo "[P5 integration] PASS normal and overload separate-process TCP runs"; \
+		cat results/raw/integration/node_a_normal.log; \
+		cat results/raw/integration/node_c_normal.log; \
+		cat results/raw/integration/p1_normal.log; \
+		cat results/raw/integration/node_a_overload.log; \
+		cat results/raw/integration/node_c_overload.log
 
 clean:
 	rm -rf $(BUILD)

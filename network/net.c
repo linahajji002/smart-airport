@@ -58,11 +58,14 @@ static int listener_started;
 static int listener_fd = -1;
 static atomic_int shutting_down;
 static atomic_int outbound_stopping;
+static atomic_int shutdown_complete;
 static size_t queue_capacity = QUEUE_CAPACITY_DEFAULT;
 static long long drop_count;
 static long long received_count;
+static long long queued_count;
 static long long receive_latency_sum_us;
 static long long receive_latency_max_us;
+static long long reconnect_count;
 static struct {
     int occupied;
     unsigned long long sequence;
@@ -89,6 +92,8 @@ static struct {
     pthread_t thread;
     int started;
 } outbound_peers[NODE_COUNT];
+
+static void net_shutdown_at_exit(void);
 
 static long long now_us(void)
 {
@@ -616,6 +621,7 @@ static void *outbound_worker(void *argument)
                 socket_fd = connected;
                 outbound_peers[node].state = PEER_UP;
                 outbound_peers[node].retry_ms = RECONNECT_INITIAL_MS;
+                reconnect_count++;
                 fprintf(stderr, "[P5] peer node=%d reconnected\n", (int)node);
                 pthread_cond_broadcast(&outbound_peers[node].available);
             } else {
@@ -817,6 +823,9 @@ static void start_listener(void)
 static void initialize_network(void)
 {
     (void)initialize_queues;
+    if (atexit(net_shutdown_at_exit) != 0) {
+        fprintf(stderr, "[P5] warning: could not register shutdown metrics\n");
+    }
     if (tcp_mode_enabled()) {
         start_listener();
         start_outbound_workers();
@@ -825,13 +834,20 @@ static void initialize_network(void)
 
 int send_msg(node_id_t node, const message_t *msg)
 {
+    int result;
     if (node < NODE_FLIGHTS_A || node >= NODE_COUNT || msg == NULL) {
         return -EINVAL;
     }
     pthread_once(&queues_once, initialize_queues);
     pthread_once(&init_once, initialize_network);
-    if (tcp_mode_enabled()) return tcp_send_msg(node, msg);
-    return enqueue_message(node, msg);
+    result = tcp_mode_enabled() ? tcp_send_msg(node, msg) :
+             enqueue_message(node, msg);
+    if (result == 0) {
+        pthread_mutex_lock(&queue_mutex);
+        queued_count++;
+        pthread_mutex_unlock(&queue_mutex);
+    }
+    return result;
 }
 
 int recv_msg(node_id_t node, message_t *msg)
@@ -890,6 +906,13 @@ int recv_msg(node_id_t node, message_t *msg)
 int net_shutdown(void)
 {
     size_t index;
+    long long received;
+    long long dropped;
+    long long latency_sum;
+    long long latency_max;
+    long long queued;
+    long long reconnects;
+    if (atomic_exchange(&shutdown_complete, 1)) return 0;
     pthread_once(&queues_once, initialize_queues);
     if (tcp_mode_enabled()) {
         pthread_mutex_lock(&outbound_mutex);
@@ -922,7 +945,22 @@ int net_shutdown(void)
         pthread_join(listener_thread, NULL);
         listener_started = 0;
     }
+    (void)net_get_stats(&received, &dropped, &latency_sum, &latency_max);
+    pthread_mutex_lock(&queue_mutex);
+    queued = queued_count;
+    pthread_mutex_unlock(&queue_mutex);
+    pthread_mutex_lock(&outbound_mutex);
+    reconnects = reconnect_count;
+    pthread_mutex_unlock(&outbound_mutex);
+    printf("[P5] metrics queued=%lld received=%lld dropped=%lld reconnects=%lld "
+           "recv_latency_sum_us=%lld recv_latency_max_us=%lld\n",
+           queued, received, dropped, reconnects, latency_sum, latency_max);
     return 0;
+}
+
+static void net_shutdown_at_exit(void)
+{
+    (void)net_shutdown();
 }
 
 int net_get_stats(long long *received, long long *dropped,

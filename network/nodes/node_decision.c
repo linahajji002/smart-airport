@@ -39,6 +39,16 @@ int main(void)
         }
         if (event.id == -1) break;
     }
+    {
+        long long received;
+        long long dropped;
+        long long latency_sum;
+        long long latency_max;
+        if (net_get_stats(&received, &dropped, &latency_sum, &latency_max) == 0) {
+            printf("[P5 Node C] metrics received=%lld dropped=%lld recv_latency_sum_us=%lld recv_latency_max_us=%lld\n",
+                   received, dropped, latency_sum, latency_max);
+        }
+    }
     (void)net_shutdown();
     return 0;
 }

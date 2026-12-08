@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Smart Airport - Démo complète</title>
+  <style>
+    body { font-family: Arial, sans-serif; max-width: 1100px; margin: 24px auto; padding: 0 16px; background: #f5f7fa; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+    .card { background: white; border-radius: 8px; padding: 14px; margin: 12px 0; box-shadow: 0 1px 4px #ccd; }
+    label { display: block; margin: 10px 0; }
+    input, select { width: 100%; box-sizing: border-box; padding: 7px; }
+    button { margin: 6px 6px 0 0; padding: 9px 13px; cursor: pointer; }
+    .up { color: #087a32; font-weight: bold; } .down { color: #b00020; font-weight: bold; }
+    .muted { color: #555; font-size: .92em; }
+    #banner, #error { display: none; padding: 11px; margin: 12px 0; border-radius: 5px; }
+    #banner { background: #ffe0e0; color: #8b0015; font-weight: bold; }
+    #error { background: #fff0cc; color: #664400; }
+    #notice { padding: 9px; color: #333; }
+    pre { max-height: 340px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #111827; color: #eee; padding: 12px; }
+    .metric { font-family: monospace; }
+  </style>
+</head>
+<body>
+  <h1>Smart Airport — démonstration complète</h1>
+  <p>Cette interface lance le vrai exécutable du core. P2, P3, P4, P5 et P6 tournent dans le processus core; P1 tourne séparément.</p>
+  <div id="banner">AI down: decision without AI</div>
+  <div id="error"></div>
+  <div id="notice" class="muted"></div>
+  <section class="card">
+    <h2>Scénario professeur</h2>
+    <label>Vol <input id="flight" value="TU701" readonly></label>
+    <p class="muted">P6 cible actuellement TU701 en dur; le champ est fixé pour éviter d’afficher une décision pour un autre vol.</p>
+    <label>Retard capteur (minutes) <input id="delay" type="number" min="0" max="1440" value="25"></label>
+    <label>File sécurité (personnes) <input id="queue" type="number" min="0" max="100000" value="150"></label>
+    <label>Vitesse du scénario
+      <select id="rate">
+        <option value="1">x1 — temps réel (~120 s)</option>
+        <option value="2">x2 — overload</option>
+        <option value="100" selected>x100 — démonstration rapide</option>
+      </select>
+    </label>
+    <label>Transport P5
+      <select id="mode"><option value="tcp" selected>TCP loopback</option><option value="local">local</option></select>
+    </label>
+    <p class="muted">P3 initialise G12 indisponible dans le code des ressources; cette démo ne peut pas changer cet état sans modification P3.</p>
+    <button id="start" onclick="startScenario()">Start scenario</button>
+    <button onclick="action('/api/kill_ai')">Kill AI server</button>
+    <button onclick="action('/api/restart_ai')">Restart AI server</button>
+    <button onclick="action('/api/reset')">Reset</button>
+  </section>
+
+  <section class="grid">
+    <article class="card"><h3>A — Flights / P2</h3><div id="node_a"></div><div class="muted">Injecteur et T1/T2 intégrés au core</div></article>
+    <article class="card"><h3>B — AI / P1</h3><div id="node_b"></div><div class="muted">TCP 5050</div></article>
+    <article class="card"><h3>C — Decision / P3-P6</h3><div id="node_c"></div><div class="muted" id="port_c"></div></article>
+  </section>
+  <section class="grid">
+    <article class="card"><h3>P2 — événements</h3><div class="metric" id="p2">En attente</div></article>
+    <article class="card"><h3>P1/P6 — analyse AI</h3><div class="metric" id="ai_result">En attente</div></article>
+    <article class="card"><h3>P3 — ressource</h3><div class="metric" id="gate_result">En attente</div></article>
+    <article class="card"><h3>P4 — ordonnanceur</h3><div class="metric" id="scheduler">En attente</div></article>
+    <article class="card"><h3>P5 — transport</h3><div class="metric" id="p5_metrics">En attente</div></article>
+    <article class="card"><h3>Décision finale / latence</h3><div class="metric" id="decision">En attente</div></article>
+  </section>
+  <section class="card"><h2>Journal temps réel</h2><pre id="timeline">En attente du scénario.</pre></section>
+  <script>
+    async function action(path, body) {
+      showError('');
+      try {
+        const response = await fetch(path, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(body || {})
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+      } catch (error) {
+        showError(error.message);
+      }
+    }
+    function showError(text) {
+      const el = document.getElementById('error');
+      el.textContent = text;
+      el.style.display = text ? 'block' : 'none';
+    }
+    function startScenario() {
+      document.getElementById('start').disabled = true;
+      action('/api/start', {
+        flight: 'TU701',
+        delay: document.getElementById('delay').value,
+        queue: document.getElementById('queue').value,
+        rate: document.getElementById('rate').value,
+        mode: document.getElementById('mode').value
+      }).finally(() => { document.getElementById('start').disabled = false; });
+    }
+    function setNode(id, value) {
+      const node = document.getElementById(id);
+      node.className = value === 'up' ? 'up' : 'down';
+      node.textContent = value === 'up' ? 'UP' : 'DOWN';
+    }
+    async function refresh() {
+      try {
+        const response = await fetch('/api/status');
+        const s = await response.json();
+        setNode('node_a', s.node_a);
+        setNode('node_b', s.node_b);
+        setNode('node_c', s.node_c);
+        document.getElementById('port_c').textContent =
+          s.mode === 'tcp' ? 'TCP loopback 5070' : 'Transport local en mémoire';
+        document.getElementById('notice').textContent = s.message || '';
+        document.getElementById('p2').textContent =
+          `Scenario=${s.scenario}; readings replayed=${s.event_count}; send failures=${s.send_failures}`;
+        document.getElementById('ai_result').textContent =
+          s.risk === null ? 'En attente' : `risk=${s.risk}; source=${s.risk_source}; serveur=${s.ai}`;
+        document.getElementById('gate_result').textContent =
+          s.gate === null ? 'En attente' : `TU701 -> ${s.gate}; G12 est indisponible selon P3`;
+        document.getElementById('scheduler').textContent =
+          s.scheduler === null ? 'En attente' : `Politique=${s.scheduler}; voir les jobs/deadlines dans le journal`;
+        document.getElementById('p5_metrics').textContent =
+          s.p5_queued === null ? 'Compteurs disponibles à l’arrêt du core' :
+          `queued=${s.p5_queued}; received=${s.p5_received}; drops=${s.p5_drops}; reconnects=${s.p5_reconnects}; max one-way=${s.p5_max_one_way_us} us; RTT=${s.rtt}`;
+        document.getElementById('decision').textContent =
+          s.risk === null ? 'En attente' :
+          `FINAL DECISION risk=${s.risk} gate=${s.gate}; end-to-end=${s.end_to_end_ms ?? 'en cours'} ms`;
+        document.getElementById('timeline').textContent =
+          s.timeline.join('\n') || 'En attente du scénario.';
+        document.getElementById('banner').style.display =
+          s.running && s.ai === 'down' ? 'block' : 'none';
+      } catch (error) {
+        showError(`Échec de lecture du statut: ${error.message}`);
+      }
+    }
+    setInterval(refresh, 500);
+    refresh();
+  </script>
+</body>
+</html>
