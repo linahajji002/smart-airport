@@ -1,0 +1,54 @@
+# Proposed P6 patch: remove decision.c direct socket code and use P5 send_msg/recv_msg.
+# This file is intentionally not applied by P5. P6 owns core/ and common/.
+#
+# Exact imports to remove:
+# - core/decision.c line 9: #include <arpa/inet.h>
+# - core/decision.c lines 12-15: <sys/socket.h>, <sys/time.h>, <unistd.h>
+# - core/decision.c line 17: #ifndef PORT_AI ... #endif
+#
+# Exact implementation to replace:
+# static int connect_ai_server(void) (lines 91-108)
+# static int send_socket_line(int socket_fd,...) (lines 110-119)
+# static int receive_socket_line(int socket_fd,...) (lines 121-131)
+# static void infer_connection_risk(...) (lines 133-178)
+# static int infer_connection_risk call in decision_ai_prediction_task (lines 211-230)
+#
+# Proposed body for infer_connection_risk, preserving fallback behavior:
+# static void infer_connection_risk(const message_t *event, double *risk,
+#                                   double *inference_ms, char *source)
+# {
+#     message_t ai_request = *event;
+#     message_t ai_result;
+#     int status;
+#     *risk = 0.87;
+#     *inference_ms = 0.0;
+#     snprintf(source, 16, "fallback");
+#     ai_request.timestamp_us = now_us();
+#     status = send_msg(NODE_AI_B, &ai_request);
+#     if (status != 0) {
+#         fprintf(stderr, "warning: P5 cannot send AI request: %d\n", status);
+#         timeline_request(source, now_us());
+#         return;
+#     }
+#     status = recv_msg(NODE_DECISION_C, &ai_result);
+#     if (status != 0 || ai_result.type != EV_AI_RESULT ||
+#         ai_result.id != ai_request.id) {
+#         fprintf(stderr, "warning: P5 AI result unavailable: %d\n", status);
+#         timeline_request(source, now_us());
+#         return;
+#     }
+#     if (parse_number(ai_result.payload, "risk", 0, risk) == 0 &&
+#         parse_number(ai_result.payload, "inference_ms", 0, inference_ms) == 0 &&
+#         *risk >= 0.0 && *risk <= 1.0 && *inference_ms >= 0.0) {
+#         snprintf(source, 16, "server");
+#         timeline_request(source, ai_request.timestamp_us);
+#         return;
+#     }
+#     *risk = 0.87;
+#     *inference_ms = 0.0;
+#     snprintf(source, 16, "fallback");
+#     timeline_request(source, now_us());
+# }
+
+# Then decision_ai_prediction_task must preserve the contract id:
+# ai_result.id = delay_event.id;   // same id as the AI request, not delay_event.id + 10000
