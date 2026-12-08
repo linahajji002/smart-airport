@@ -1,0 +1,2 @@
+# shell scripts must keep LF line endings so they run in WSL/Docker
+*.sh text eol=lf

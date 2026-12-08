@@ -139,7 +139,7 @@
   <section class="card">
     <h2>1 · Lancer le scénario</h2>
     <div class="controls simple">
-      <label>Retard du vol TU701 (minutes)<input id="delay" type="number" min="0" max="1440" value="25"></label>
+      <label>Retard du vol (minutes)<input id="delay" type="number" min="0" max="1440" value="25"></label>
       <label>File au contrôle de sécurité (personnes)<input id="queue" type="number" min="0" max="100000" value="150"></label>
     </div>
     <div class="actions" style="margin-top:12px">
@@ -151,7 +151,7 @@
     <details class="adv">
       <summary>Options avancées</summary>
       <div class="controls">
-        <label>Vol (fixé par P6)<input id="flight" value="TU701" readonly></label>
+        <label>Vol<input id="flight" value="TU701" pattern="[A-Z]{2}[0-9]{3,4}" maxlength="7"></label>
         <label>Vitesse
           <select id="rate"><option value="1">x1 temps réel</option><option value="2">x2 overload</option><option value="100" selected>x100 accéléré</option></select>
         </label>

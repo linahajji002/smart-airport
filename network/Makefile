@@ -108,7 +108,10 @@ benchmark: $(BUILD)/bench_latency
 	./tests/run_benchmark.sh $(BUILD)/bench_latency results/highload 10000 \
 		"2000 5000 10000 50000 0" 3 busywait
 
-integration: test p2-node-a
+smoke:
+	@sh tests/demo_smoke.sh
+
+integration: test p2-node-a smoke
 	@set -eu; \
 		mkdir -p results/raw/integration; \
 		python3 ../ai/ai_server.py --host 127.0.0.1 --port 5050 >results/raw/integration/p1_normal.log 2>&1 & ai_pid=$$!; \

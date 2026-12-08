@@ -14,8 +14,11 @@ BASE = "http://127.0.0.1:8765"
 
 
 def get(path):
-    with urllib.request.urlopen(BASE + path, timeout=4) as response:
-        return response.status, response.headers, response.read()
+    try:
+        with urllib.request.urlopen(BASE + path, timeout=4) as response:
+            return response.status, response.headers, response.read()
+    except urllib.error.HTTPError as error:  # 4xx/5xx are valid, inspectable answers
+        return error.code, error.headers, error.read()
 
 
 def post(path, payload):
@@ -64,7 +67,7 @@ def main():
     try:
         wait_server()
         code, headers, body = get("/")
-        check(code == 200 and b"Live integration lab" in body, "dashboard HTML route")
+        check(code == 200 and b"Smart Airport" in body, "dashboard HTML route")
         print("demo_http_test: PASS GET / -> 200 HTML")
 
         code, _, body = get("/api/status")
@@ -90,8 +93,8 @@ def main():
             check(bool(body), f"{kind} export body")
             print(f"demo_http_test: PASS GET /api/export?format={kind} -> 200")
 
-        code, value = post("/api/start", {"flight": "TU702"})
-        check(code == 400 and "TU701" in value["error"], "reject unsupported P6 flight")
+        code, value = post("/api/start", {"flight": "bad flight"})
+        check(code == 400 and "flight" in value["error"], "reject malformed flight")
         print("demo_http_test: PASS POST /api/start invalid flight -> 400")
 
         code, value = post("/api/restart_ai", {})

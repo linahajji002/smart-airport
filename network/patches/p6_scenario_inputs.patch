@@ -1,0 +1,233 @@
+diff --git a/core/decision.c b/core/decision.c
+index c802fed..82cadc7 100644
+--- a/core/decision.c
++++ b/core/decision.c
+@@ -47,8 +47,12 @@ static int alert_job_status;
+ static double active_risk;
+ static double active_inference_ms;
+ static char active_source[16] = "fallback";
+-static char gate_tu701[16] = "UNAVAILABLE";
+-static char gate_tu702[16] = "UNAVAILABLE";
++/* Flight being decided (taken from the DELAY event) and the competing flight
++ * of the reference scenario. gate_primary/gate_secondary hold their gates. */
++static char active_flight[8] = "TU701";
++static int queue_people = -1;            /* last QUEUE_SPIKE value, -1 = unknown */
++static char gate_primary[16] = "UNAVAILABLE";
++static char gate_secondary[16] = "UNAVAILABLE";
+ static char passenger_path[96] = "not calculated";
+ static timeline_step_t timeline_steps[MAX_TIMELINE_STEPS];
+ static size_t timeline_step_count;
+@@ -139,11 +143,43 @@ static void parse_source(const char *payload, char *source, size_t capacity)
+   source[length] = '\0';
+ }
+ 
+-static void timeline_request(const char *source, long long timestamp_us)
++/* AI request features. delay comes from the DELAY event and security_wait from
++ * the last QUEUE_SPIKE (0.15 min per person, i.e. 120 people -> 18 min, the
++ * reference scenario). The other fields keep their contract defaults. */
++#define AI_DEFAULT_DELAY_MIN 20
++#define AI_DEFAULT_SECURITY_WAIT_MIN 18
++#define AI_CONNECTIONS 35
++#define AI_TIME_LEFT_MIN 35
++#define AI_GATE_DISTANCE_M 600
++
++typedef struct {
++  int delay;
++  int security_wait;
++} ai_features_t;
++
++static int clamp_int(double value, int low, int high)
++{
++  if (value < low) return low;
++  if (value > high) return high;
++  return (int)(value + 0.5);
++}
++
++static void current_flight(char *out, size_t capacity)
++{
++  pthread_mutex_lock(&state_mutex);
++  snprintf(out, capacity, "%s", active_flight);
++  pthread_mutex_unlock(&state_mutex);
++}
++
++static void timeline_request(const char *flight, const ai_features_t *features,
++                             const char *source, long long timestamp_us)
+ {
+   char detail[192];
+-  snprintf(detail, sizeof(detail), "delay=20 connections=35 time_left=35 gate_distance=600 security_wait=18 source=%s", source);
+-  record_timeline("AI request sent", "TU701", detail, timestamp_us);
++  snprintf(detail, sizeof(detail),
++           "delay=%d connections=%d time_left=%d gate_distance=%d security_wait=%d source=%s",
++           features->delay, AI_CONNECTIONS, AI_TIME_LEFT_MIN, AI_GATE_DISTANCE_M,
++           features->security_wait, source);
++  record_timeline("AI request sent", flight, detail, timestamp_us);
+ }
+ 
+ static void sleep_retry_interval(void)
+@@ -205,7 +241,8 @@ static int receive_socket_line(int socket_fd, char *line, size_t capacity)
+   return 0;
+ }
+ 
+-static void infer_connection_risk(const message_t *event, double *risk, double *inference_ms, char *source)
++static void infer_connection_risk(const message_t *event, const ai_features_t *features,
++                                  double *risk, double *inference_ms, char *source)
+ {
+   char request[256];
+   char response[512];
+@@ -217,18 +254,19 @@ static void infer_connection_risk(const message_t *event, double *risk, double *
+   snprintf(source, 16, "%s", "fallback");
+   if (socket_fd < 0) {
+     fprintf(stderr, "warning: AI server at 127.0.0.1:%d unavailable; using fixed risk 0.87\n", PORT_AI);
+-    timeline_request(source, now_us());
++    timeline_request(event->flight, features, source, now_us());
+     return;
+   }
+ 
+   request_length = snprintf(request, sizeof(request),
+-      "{\"id\":%d,\"flight\":\"%s\",\"delay\":20,\"connections\":35,\"time_left\":35,\"gate_distance\":600,\"security_wait\":18}\n",
+-      event->id, event->flight);
++      "{\"id\":%d,\"flight\":\"%s\",\"delay\":%d,\"connections\":%d,\"time_left\":%d,\"gate_distance\":%d,\"security_wait\":%d}\n",
++      event->id, event->flight, features->delay, AI_CONNECTIONS, AI_TIME_LEFT_MIN,
++      AI_GATE_DISTANCE_M, features->security_wait);
+   if (request_length > 0 && request_length < (int)sizeof(request) &&
+       send_socket_line(socket_fd, request, (size_t)request_length) == 0) {
+     request_sent = 1;
+     snprintf(source, 16, "%s", "server");
+-    timeline_request(source, now_us());
++    timeline_request(event->flight, features, source, now_us());
+     if (receive_socket_line(socket_fd, response, sizeof(response)) == 0 &&
+         parse_number(response, "risk", 1, risk) == 0 &&
+         parse_number(response, "inference_ms", 1, inference_ms) == 0 &&
+@@ -238,7 +276,7 @@ static void infer_connection_risk(const message_t *event, double *risk, double *
+     }
+   }
+   close(socket_fd);
+-  if (!request_sent) timeline_request(source, now_us());
++  if (!request_sent) timeline_request(event->flight, features, source, now_us());
+   snprintf(source, 16, "%s", "fallback");
+   *risk = 0.87;
+   *inference_ms = 0.0;
+@@ -253,11 +291,16 @@ void decision_ai_prediction_task(void)
+   double inference_ms;
+   char source[16];
+   int status;
++  ai_features_t features = {AI_DEFAULT_DELAY_MIN, AI_DEFAULT_SECURITY_WAIT_MIN};
++  double value;
+   pthread_mutex_lock(&state_mutex);
+   delay_event = pending_delay;
++  if (delay_event.flight[0] != '\0') snprintf(active_flight, sizeof(active_flight), "%s", delay_event.flight);
++  if (queue_people >= 0) features.security_wait = clamp_int(queue_people * 0.15, 0, 1440);
+   pthread_mutex_unlock(&state_mutex);
++  if (parse_number(delay_event.payload, "value", 0, &value) == 0) features.delay = clamp_int(value, 0, 1440);
+ 
+-  infer_connection_risk(&delay_event, &risk, &inference_ms, source);
++  infer_connection_risk(&delay_event, &features, &risk, &inference_ms, source);
+   ai_result.id = delay_event.id + 10000;
+   ai_result.type = EV_AI_RESULT;
+   snprintf(ai_result.origin, sizeof(ai_result.origin), "%s", "AI");
+@@ -290,19 +333,27 @@ static int reserve_and_log_gate(const char *flight, char *gate, size_t gate_size
+ 
+ static void find_gate_task(void)
+ {
+-  int result_701 = reserve_and_log_gate("TU701", gate_tu701, sizeof(gate_tu701), 21001);
+-  int result_702 = reserve_and_log_gate("TU702", gate_tu702, sizeof(gate_tu702), 21002);
++  char flight[8];
++  const char *other;
++  int result_primary;
++  int result_secondary;
+   char detail[128];
+-  if (result_701 != 0) snprintf(gate_tu701, sizeof(gate_tu701), "%s", "UNAVAILABLE");
+-  if (result_702 != 0) snprintf(gate_tu702, sizeof(gate_tu702), "%s", "UNAVAILABLE");
+-  snprintf(detail, sizeof(detail), "TU701 -> %s; TU702 -> %s", gate_tu701, gate_tu702);
+-  record_timeline("gate reserved", "TU701", detail, now_us());
+-  printf("gate allocation: TU701 -> %s, TU702 -> %s\n", gate_tu701, gate_tu702);
++  current_flight(flight, sizeof(flight));
++  other = strcmp(flight, "TU702") == 0 ? "TU701" : "TU702"; /* competing flight of the reference scenario */
++  result_primary = reserve_and_log_gate(flight, gate_primary, sizeof(gate_primary), 21001);
++  result_secondary = reserve_and_log_gate(other, gate_secondary, sizeof(gate_secondary), 21002);
++  if (result_primary != 0) snprintf(gate_primary, sizeof(gate_primary), "%s", "UNAVAILABLE");
++  if (result_secondary != 0) snprintf(gate_secondary, sizeof(gate_secondary), "%s", "UNAVAILABLE");
++  snprintf(detail, sizeof(detail), "%s -> %s; %s -> %s", flight, gate_primary, other, gate_secondary);
++  record_timeline("gate reserved", flight, detail, now_us());
++  printf("gate allocation: %s -> %s, %s -> %s\n", flight, gate_primary, other, gate_secondary);
+ }
+ 
+ static void compute_path_task(void)
+ {
+-  snprintf(passenger_path, sizeof(passenger_path), "TU701 gate=%s distance=600m", gate_tu701);
++  char flight[8];
++  current_flight(flight, sizeof(flight));
++  snprintf(passenger_path, sizeof(passenger_path), "%s gate=%s distance=%dm", flight, gate_primary, AI_GATE_DISTANCE_M);
+ }
+ 
+ static void notify_passengers(void)
+@@ -310,21 +361,23 @@ static void notify_passengers(void)
+   message_t decision = {0};
+   int urgent = active_risk > 0.8;
+   char detail[160];
++  char flight[8];
++  current_flight(flight, sizeof(flight));
+   decision.id = 22001;
+   decision.type = EV_DECISION;
+   snprintf(decision.origin, sizeof(decision.origin), "%s", "DECISION");
+-  snprintf(decision.flight, sizeof(decision.flight), "%s", "TU701");
++  snprintf(decision.flight, sizeof(decision.flight), "%s", flight);
+   decision.timestamp_us = now_us();
+   snprintf(decision.payload, sizeof(decision.payload),
+            "risk=%.4f;gate=%s;urgent=%s;source=%s;path=%s",
+-           active_risk, gate_tu701, urgent ? "yes" : "no", active_source, passenger_path);
++           active_risk, gate_primary, urgent ? "yes" : "no", active_source, passenger_path);
+   (void)log_event(NODE_DECISION_C, &decision);
+   final_decision_us = decision.timestamp_us;
+   snprintf(detail, sizeof(detail), "risk=%.4f gate=%s urgent=%s source=%s",
+-           active_risk, gate_tu701, urgent ? "yes" : "no", active_source);
+-  record_timeline("final decision", "TU701", detail, decision.timestamp_us);
+-  printf("FINAL DECISION: flight=TU701 risk=%.4f gate=%s urgent=%s source=%s\n",
+-         active_risk, gate_tu701, urgent ? "yes" : "no", active_source);
++           active_risk, gate_primary, urgent ? "yes" : "no", active_source);
++  record_timeline("final decision", flight, detail, decision.timestamp_us);
++  printf("FINAL DECISION: flight=%s risk=%.4f gate=%s urgent=%s source=%s\n",
++         flight, active_risk, gate_primary, urgent ? "yes" : "no", active_source);
+ }
+ 
+ static void run_measured_task(const task_t *task, void (*fn)(void))
+@@ -379,7 +432,11 @@ void decision_task(void)
+     status = submit_task(&tasks[index]);
+   }
+   if (status == 0) {
+-    record_timeline("tasks submitted", "TU701", "find_gate compute_path notify", now_us());
++    {
++      char flight[8];
++      current_flight(flight, sizeof(flight));
++      record_timeline("tasks submitted", flight, "find_gate compute_path notify", now_us());
++    }
+     status = run();
+   }
+   if (status == 0) run_measured_task(&tasks[0], find_gate_task);
+@@ -448,6 +505,15 @@ int decision_handle_event(const message_t *event)
+     if (trigger_result != 0) return trigger_result;
+     return wait_for_task(&ai_job_done, &ai_job_status);
+   }
++  if (event->type == EV_QUEUE_SPIKE) {
++    double people;
++    if (parse_number(event->payload, "value", 0, &people) == 0) {
++      pthread_mutex_lock(&state_mutex);
++      queue_people = clamp_int(people, 0, 100000);
++      pthread_mutex_unlock(&state_mutex);
++    }
++    return 0;
++  }
+   if (event->type == EV_AI_RESULT) {
+     double risk;
+     double inference_ms;
+@@ -524,7 +590,9 @@ void decision_print_timeline(void)
+   }
+   printf("end-to-end: %.3f ms (event -> decision)\n", end_to_end_ms);
+   if (file != NULL) {
+-    fprintf(file, "%lld,end-to-end,TU701,%.3f ms (event -> decision)\n", end_us, end_to_end_ms);
++    char flight[8];
++    current_flight(flight, sizeof(flight));
++    fprintf(file, "%lld,end-to-end,%s,%.3f ms (event -> decision)\n", end_us, flight, end_to_end_ms);
+     fclose(file);
+   } else {
+     fprintf(stderr, "warning: could not append %s\n", timeline_path);

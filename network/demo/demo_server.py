@@ -65,6 +65,7 @@ def new_status():
         "rtt": "not measured by core",
         "risk": None,
         "risk_source": None,
+        "urgent": None,
         "gate": None,
         "scheduler": None,
         "scheduler_jobs": [],
@@ -120,8 +121,9 @@ def cleanup():
 
 def ensure_core_built():
     binary = ROOT / "core" / "build" / "smart_airport"
-    if not binary.exists():
-        subprocess.run(["make", "-C", "core"], cwd=ROOT, check=True)
+    # always run make: it is a no-op when up to date, and it rebuilds the core
+    # after a source change (a stale binary would silently ignore new inputs)
+    subprocess.run(["make", "-C", "core"], cwd=ROOT, check=True)
     if not binary.exists():
         raise RuntimeError("core build completed but smart_airport was not produced")
     return binary
@@ -168,8 +170,8 @@ def start_scenario(config):
             queue = int(config.get("queue", 150))
         except (TypeError, ValueError) as error:
             raise ValueError("delay and queue must be integers") from error
-        if flight != "TU701":
-            raise ValueError("P6 currently fixes the decision flight to TU701")
+        if not re.fullmatch(r"[A-Z]{2}[0-9]{3,4}", flight):
+            raise ValueError("flight must look like TU701 (two letters, 3-4 digits)")
         if mode not in ("local", "tcp"):
             raise ValueError("mode must be local or tcp")
         if rate not in ("1", "2", "100"):
@@ -190,7 +192,7 @@ def start_scenario(config):
             "running": True,
             "run_state": "running",
             "started_at": time.time(),
-            "scenario": "TU701 professor scenario",
+            "scenario": f"{flight} professor scenario",
             "node_a": "up",
             "node_c": "up",
             "ports": {
@@ -202,9 +204,11 @@ def start_scenario(config):
         CORE_LOG.write_text("", encoding="utf-8")
         AI_LOG.write_text("", encoding="utf-8")
         SCENARIO.write_text(
-            f"0;DELAY;TU701;{delay}\n"
-            "60000;GATE_FAILURE;TU701;G12\n"
-            f"120000;QUEUE_SPIKE;TU701;{queue}\n",
+            # queue first: the core derives the AI security_wait from the last queue
+            # reading it has seen when the delay triggers the AI request
+            f"0;QUEUE_SPIKE;{flight};{queue}\n"
+            f"60000;DELAY;{flight};{delay}\n"
+            f"120000;GATE_FAILURE;{flight};G12\n",
             encoding="utf-8")
 
         try:
@@ -464,6 +468,7 @@ def parse_log():
             status["risk"] = float(decision.group(2))
             status["gate"] = decision.group(3)
             status["risk_source"] = decision.group(5)
+            status["urgent"] = decision.group(4)
 
         ai_result = re.search(
             r"type=AI_RESULT flight=(\S+) id=\d+ payload=([^\r\n]+)", core_text)

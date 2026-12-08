@@ -832,6 +832,22 @@ static void initialize_network(void)
     }
 }
 
+/* NET_MODE=local keeps A<->C in-process, but P1 is always a separate TCP
+ * process. A request to NODE_AI_B is therefore bridged to P1 synchronously and
+ * its result is queued for NODE_DECISION_C exactly as in TCP mode. If P1 is
+ * down the error is returned to the caller immediately (no blocked recv_msg). */
+static int local_ai_send(const message_t *request)
+{
+    message_t response;
+    int result = ai_request(request, &response);
+    if (result != 0) return result;
+    response.timestamp_us = now_us();
+    pthread_mutex_lock(&queue_mutex);
+    result = store_ai_result(&response);
+    pthread_mutex_unlock(&queue_mutex);
+    return result;
+}
+
 int send_msg(node_id_t node, const message_t *msg)
 {
     int result;
@@ -840,8 +856,9 @@ int send_msg(node_id_t node, const message_t *msg)
     }
     pthread_once(&queues_once, initialize_queues);
     pthread_once(&init_once, initialize_network);
-    result = tcp_mode_enabled() ? tcp_send_msg(node, msg) :
-             enqueue_message(node, msg);
+    if (tcp_mode_enabled()) result = tcp_send_msg(node, msg);
+    else if (node == NODE_AI_B) result = local_ai_send(msg);
+    else result = enqueue_message(node, msg);
     if (result == 0) {
         pthread_mutex_lock(&queue_mutex);
         queued_count++;
