@@ -110,14 +110,21 @@
     .hidden { display: none !important; }
     @media (max-width: 980px) { .cols-4 { grid-template-columns: repeat(2, 1fr); } .controls { grid-template-columns: repeat(3, 1fr); } }
     @media (max-width: 680px) { header { display: block; } .right-actions { justify-content: flex-start; margin-top: 12px; } .cols-2, .cols-3, .cols-4 { grid-template-columns: 1fr; } .controls { grid-template-columns: repeat(2, 1fr); } .lane { grid-template-columns: 80px 1fr; } }
+    .controls.simple { grid-template-columns: repeat(2, minmax(200px, 360px)); }
+    .big-text { font-size: 1.15em; margin: 0 0 14px; }
+    .tile { background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+    details.adv, details.tech > summary { margin-top: 14px; }
+    details > summary { cursor: pointer; color: var(--accent); font-weight: 650; }
+    details.tech { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 14px 17px; }
+    @media (max-width: 680px) { .controls.simple { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
 <main class="wrap">
   <header>
     <div>
-      <h1>Smart Airport <span class="muted">/ Live integration lab</span></h1>
-      <p class="sub">Vue de démonstration basée sur les journaux, les processus, les compteurs P5 et les connexions réellement observés.</p>
+      <h1>Smart Airport</h1>
+      <p class="sub">Démonstration : un retard de vol et une file de sécurité sont détectés, l’IA évalue le risque, puis le système décide.</p>
     </div>
     <div class="actions right-actions">
       <button id="themeToggle" type="button">Thème clair</button>
@@ -126,10 +133,62 @@
     </div>
   </header>
   <div id="error" class="error" role="alert"></div>
-  <div id="aiBanner" class="banner hidden">AI down: decision without AI</div>
+  <div id="aiBanner" class="banner hidden">IA indisponible : la décision est prise sans l’IA (mode dégradé)</div>
   <p id="notice" class="notice" aria-live="polite">Connexion au serveur de démo…</p>
 
-  <section class="grid cols-2">
+  <section class="card">
+    <h2>1 · Lancer le scénario</h2>
+    <div class="controls simple">
+      <label>Retard du vol TU701 (minutes)<input id="delay" type="number" min="0" max="1440" value="25"></label>
+      <label>File au contrôle de sécurité (personnes)<input id="queue" type="number" min="0" max="100000" value="150"></label>
+    </div>
+    <div class="actions" style="margin-top:12px">
+      <button class="primary" id="start">▶ Lancer</button>
+      <button class="danger" id="killAi">Simuler une panne de l’IA</button>
+      <button id="restartAi">Redémarrer l’IA</button>
+      <button id="reset">Réinitialiser</button>
+    </div>
+    <details class="adv">
+      <summary>Options avancées</summary>
+      <div class="controls">
+        <label>Vol (fixé par P6)<input id="flight" value="TU701" readonly></label>
+        <label>Vitesse
+          <select id="rate"><option value="1">x1 temps réel</option><option value="2">x2 overload</option><option value="100" selected>x100 accéléré</option></select>
+        </label>
+        <label>Mode transport
+          <select id="mode"><option value="tcp" selected>TCP loopback</option><option value="local">local</option></select>
+        </label>
+        <label>État G12 (P3)<input value="indisponible (fixé par P3)" readonly></label>
+        <div class="actions full">
+          <button id="connections">Show connections</button>
+          <a class="button-link" href="/api/export?format=json">Export JSON</a>
+          <a class="button-link" href="/api/export?format=csv">Export CSV</a>
+        </div>
+      </div>
+      <p class="muted">x100 accélère le scénario, pas les mesures de latence.</p>
+      <pre id="connectionsOutput" class="raw hidden">Aucune capture. Utiliser « Show connections ».</pre>
+    </details>
+  </section>
+
+  <section class="card section">
+    <h2>2 · Résultat</h2>
+    <p id="sumText" class="big-text">Aucun scénario lancé. Cliquez sur « Lancer ».</p>
+    <div class="grid cols-4">
+      <div class="tile"><small>Risque de retard (IA)</small><div class="metric big" id="sumRisk">—</div></div>
+      <div class="tile"><small>Décision</small><div class="metric big" id="sumDecision">—</div></div>
+      <div class="tile"><small>Temps de réaction</small><div class="metric big" id="sumTime">—</div></div>
+      <div class="tile"><small>Durée du scénario</small><div class="metric big" id="elapsed">—</div><p class="muted" id="runMeta">Aucune exécution observée</p></div>
+    </div>
+    <div class="grid cols-3 section">
+      <div class="tile"><small>Vols (A)</small><br><span class="tag" id="nodeA"><i class="dot"></i>DOWN</span></div>
+      <div class="tile"><small>Serveur IA (B)</small><br><span class="tag" id="nodeB"><i class="dot"></i>DOWN</span><p class="muted" id="aiDetails">port 5050 · pas encore interrogé</p></div>
+      <div class="tile"><small>Décision (C)</small><br><span class="tag" id="nodeC"><i class="dot"></i>DOWN</span><p class="muted" id="portC">port 5070</p></div>
+    </div>
+  </section>
+
+  <details class="tech section">
+    <summary>Détails techniques (architecture, ordonnanceur, réseau, journaux)</summary>
+    <section class="grid cols-2 section">
     <article class="card">
       <div class="split"><h2>Architecture réellement exécutée</h2><span class="tag" id="modeTag">mode —</span></div>
       <svg class="architecture" viewBox="0 0 900 255" role="img" aria-label="Architecture core et serveur AI">
@@ -163,41 +222,7 @@
       <div class="legend"><span><i class="legend-line"></i>Messages transportés par P5</span><span><i class="legend-line direct"></i>Socket direct P6 → P1 (bypass)</span></div>
       <p class="muted">A et C, P2–P6 sont dans le processus core. P1 est séparé. Le port 5060 n’est donc pas un listener Node A dans cette démo.</p>
     </article>
-    <article class="card">
-      <h2>Contrôles du scénario professeur</h2>
-      <div class="controls">
-        <label>Vol (fixé par P6)<input id="flight" value="TU701" readonly></label>
-        <label>Retard capteur (min)<input id="delay" type="number" min="0" max="1440" value="25"></label>
-        <label>File sécurité (personnes)<input id="queue" type="number" min="0" max="100000" value="150"></label>
-        <label>Vitesse
-          <select id="rate"><option value="1">x1 temps réel</option><option value="2">x2 overload</option><option value="100" selected>x100 accéléré</option></select>
-        </label>
-        <label>Mode transport
-          <select id="mode"><option value="tcp" selected>TCP loopback</option><option value="local">local</option></select>
-        </label>
-        <label>État G12 (P3)<input value="indisponible (fixé par P3)" readonly></label>
-        <div class="actions full">
-          <button class="primary" id="start">Start scenario</button>
-          <button class="danger" id="killAi">Kill AI</button>
-          <button id="restartAi">Restart AI</button>
-          <button id="reset">Reset</button>
-          <button id="connections">Show connections</button>
-          <a class="button-link" href="/api/export?format=json">Export JSON</a>
-          <a class="button-link" href="/api/export?format=csv">Export CSV</a>
-        </div>
-      </div>
-      <p class="muted">x100 accélère le scénario, pas les mesures de latence. Le champ retard modifie le capteur P2; P6 conserve actuellement ses propres paramètres d’inférence.</p>
-      <pre id="connectionsOutput" class="raw hidden">Aucune capture. Utiliser « Show connections ».</pre>
-    </article>
-  </section>
-
-  <section class="grid cols-4 section">
-    <article class="card"><h3>A · Flights / P2</h3><span class="tag" id="nodeA"><i class="dot"></i>DOWN</span><p class="muted">dans le processus core · 5060 sans listener séparé</p></article>
-    <article class="card"><h3>B · AI / P1</h3><span class="tag" id="nodeB"><i class="dot"></i>DOWN</span><p class="muted" id="aiDetails">port 5050 · pas encore interrogé</p></article>
-    <article class="card"><h3>C · Decision / P6</h3><span class="tag" id="nodeC"><i class="dot"></i>DOWN</span><p class="muted" id="portC">port 5070</p></article>
-    <article class="card"><h3>Exécution</h3><div class="metric big" id="elapsed">—</div><p class="muted" id="runMeta">Aucune exécution observée</p></article>
-  </section>
-
+    </section>
   <section class="grid cols-3 section">
     <article class="card"><h2>AI · résultat réel</h2><div id="riskPanel" class="muted">Aucun résultat AI observé.</div><p class="muted" id="aiSource">source — · inference_ms —</p></article>
     <article class="card"><h2>P3 · ressources</h2><div id="resources">Aucune allocation observée.</div></article>
@@ -245,6 +270,7 @@
       <div class="section"><h3>Flux et sémantique P2</h3><p class="muted">DELAY / QUEUE_SPIKE sont des lectures capteur; seuls les franchissements de seuil apparaissent comme événements forwarded. Les logs bruts conservent aussi les tentatives P5 échouées.</p></div>
     </article>
   </section>
+  </details>
   <footer class="footer">Smart Airport · Démo d’observation · x100 accélère uniquement le temps du scénario; les latences mesurées restent réelles.</footer>
 </main>
 <script>
@@ -523,6 +549,23 @@
       ? `Première charge du fichier avec drops observés : ${saturated.load === 0 ? "unthrottled" : `${saturated.load} msg/s`} (${saturated.drops} drops cumulés sur 3 essais).`
       : "Aucun drop observé dans les charges récapitulées; saturation non déterminée.";
   }
+  function renderSummary(s) {
+    const risk = s.risk, gate = s.gate;
+    const first = (s.risk_by_flight || [])[0];
+    const r = risk !== null && risk !== undefined ? risk : (first ? first.risk : null);
+    $("sumRisk").textContent = r === null ? "—" : `${Math.round(Number(r) * 100)} %`;
+    $("sumDecision").textContent = gate ? `Porte ${gate}` : (s.run_state === "finished" ? "non mesurée" : "—");
+    $("sumTime").textContent = s.end_to_end_ms === null || s.end_to_end_ms === undefined ? "—" : `${s.end_to_end_ms.toFixed(1)} ms`;
+    let text = "Aucun scénario lancé. Cliquez sur « Lancer ».";
+    if (s.run_state === "running") text = "Scénario en cours…";
+    else if (s.run_state === "finished") {
+      text = r === null ? "Scénario terminé, aucun résultat de décision observé."
+        : `Scénario terminé : risque de retard estimé à ${Math.round(Number(r) * 100)} %` +
+          (gate ? `, le système réaffecte le vol à la porte ${gate}.` : ".") +
+          (s.ai === "down" ? " (L’IA était indisponible : décision de secours.)" : "");
+    }
+    $("sumText").textContent = text;
+  }
   function renderStatus(s) {
     lastStatus = s;
     $("runState").className = `tag ${s.run_state === "running" ? "responding" : s.run_state === "finished" ? "finished" : ""}`;
@@ -537,7 +580,7 @@
     $("aiFlow").classList.toggle("flowing", s.ai === "responding");
     $("portC").textContent = s.mode === "tcp" ? "TCP listener C · 5070" : "Transport local en mémoire";
     $("aiDetails").textContent = `processus ${s.ai_alive ? "vivant" : "arrêté"} · port 5050 ${s.ai_port_open ? "accepting" : "refused"}`;
-    $("aiBanner").classList.toggle("hidden", s.ai !== "down");
+    $("aiBanner").classList.toggle("hidden", !(s.ai === "down" && s.run_state !== "idle"));
     $("notice").textContent = s.message || "";
     $("elapsed").textContent = s.elapsed_ms === null
       ? (s.running && s.started_at ? `${((Date.now() / 1000 - s.started_at)).toFixed(1)} s` : "—")
@@ -555,6 +598,7 @@
       ? "not measured" : `${s.p5_one_way_mean_us ?? "—"} / ${s.p5_one_way_max_us} µs`;
     $("p5rtt").textContent = `${s.rtt} / ${s.send_failures === null ? "failures not measured" : `${s.send_failures} send failures`}`;
     renderSparkline(s.p5_one_way_max_us);
+    renderSummary(s);
     renderRisk(s);
     renderResources(s);
     $("policy").textContent = `Politique : ${s.scheduler || "not measured"}`;
